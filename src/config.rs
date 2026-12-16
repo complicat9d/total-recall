@@ -1,4 +1,5 @@
 use std::env::var;
+use std::fs::read;
 
 use anyhow::{Context, Result};
 
@@ -19,10 +20,17 @@ pub struct HFConfig {
     pub tokenizer_file: String,
 }
 
+pub struct LLMConfig {
+    pub api_key: String,
+    pub model: String,
+    pub prompt: String,
+}
+
 pub struct Config {
     pub qdrant: VSConfig,
     pub tl: TLConfig,
     pub hf: HFConfig,
+    pub llm: LLMConfig,
 }
 
 impl Config {
@@ -42,6 +50,14 @@ impl Config {
                     .context("HF_TOKENIZER_FILE not supplied")?,
                 model_file: var("HF_MODEL_FILE").context("HF_MODEL_NAME not supplied")?,
                 cache_dir: var("HF_LOCAL_CACHE_DIR").context("HF_LOCAL_CACHE_DIR not supplied")?,
+            },
+            llm: LLMConfig {
+                api_key: var("LLM_API_KEY").context("GEMINI_API_KEY not supplied")?,
+                model: var("LLM_MODEL_NAME").context("GEMINI_API_KEY not supplied")?,
+                prompt: String::from_utf8(
+                    read("data/prompt.md")
+                        .context("System prompt for LLM has not been provided")?,
+                )?,
             },
         })
     }

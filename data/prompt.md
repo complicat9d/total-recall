@@ -1,0 +1,1 @@
+Index this media for semantic search. Extract key entities, topics, objects, actions, readable text and spoken content. Preserve original wording where possible. Use up to 50 words. No filler, speculation or explanations.

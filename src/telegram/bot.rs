@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use teloxide::{dispatching::UpdateHandler, dptree, prelude::*};
 
-use crate::{config::TLConfig, state::AppState};
+use crate::{config::TLConfig, state::BotState};
 
 use super::handlers::{inline::handle_inline, message::handle_message};
 
@@ -13,7 +13,7 @@ fn schema() -> UpdateHandler<anyhow::Error> {
         .branch(Update::filter_inline_query().endpoint(handle_inline))
 }
 
-pub async fn run(config: &TLConfig, state: Arc<AppState>) -> anyhow::Result<()> {
+pub async fn run(config: &TLConfig, state: Arc<BotState>) -> anyhow::Result<()> {
     let bot = Bot::new(config.token.clone());
 
     bot.get_me().await?;

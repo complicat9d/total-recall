@@ -5,10 +5,13 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+base64 = "0.23.1"
 chrono = { version = "0.4.46", features = ["serde"] }
 dotenvy = "0.15.7"
 dptree = "0.5.1"
+gemini-rust = "3.0.0"
 hf-hub = "1.0.0"
+infer = "0.22.0"
 ort = "2.0.0-rc.15"
 qdrant-client = "1.20.0"
 serde = "1.0.230"
@@ -16,4 +19,6 @@ serde_json = "1.0.157"
 teloxide = "0.17.0"
 tokenizers = "0.23.2"
 tokio = "1.54.2"
+tracing = "0.1.45"
+tracing-subscriber = "0.3.24"
 uuid = { version = "1.29.3", features = ["v5", "serde"] }
