@@ -2,15 +2,41 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use teloxide::{
-    net::Download,
     prelude::*,
-    types::{MediaKind, MessageKind},
+    types::{MediaKind, MessageEntityKind, MessageKind},
 };
 
 use crate::models::message::{ContentType, Message as StoredMessage};
 use crate::state::{BotState, WorkerPayload};
 
-pub async fn handle_message(message: Message, state: Arc<BotState>, bot: Bot) -> Result<()> {
+fn is_command(message: &Message) -> bool {
+    message.entities().is_some_and(|entities| {
+        entities
+            .iter()
+            .any(|e| e.offset == 0 && e.kind == MessageEntityKind::BotCommand)
+    })
+}
+
+fn in_scope(message: &Message, target: i64) -> bool {
+    message.chat.id.0 == target && message.from.is_some()
+}
+
+pub async fn handle_message(message: Message, state: Arc<BotState>) -> Result<()> {
+    if !in_scope(&message, state.chat_id) {
+        return Ok(());
+    }
+    let edited = message.edit_date().is_some();
+    let remove = WorkerPayload::Remove {
+        chat_id: message.chat.id.0,
+        message_id: message.id.0,
+    };
+    if is_command(&message) {
+        if edited {
+            state.sender.send(remove).await?;
+        }
+        return Ok(());
+    }
+
     let message_url = message.url().map(|url| url.to_string());
     let updated_at = message.edit_date().copied();
 
@@ -22,7 +48,8 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, bot: Bot) ->
         return Ok(());
     };
 
-    state.profiles.write().await.insert(user.id, user.clone());
+    let user_id = user.id.0;
+    state.profiles.insert(user.id, user).await;
 
     let (content_type, file_id, text) = match common.media_kind {
         MediaKind::Text(content) => (ContentType::Text, None, Some(content.text)),
@@ -72,26 +99,18 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, bot: Bot) ->
             )
         }
 
-        _ => return Ok(()),
-    };
-
-    let permit = state.sender.reserve().await?;
-
-    let buffer = if let Some(id) = &file_id {
-        let file = bot.get_file(id.clone()).await?;
-        let mut buffer = Vec::new();
-
-        bot.download_file(&file.path, &mut buffer).await?;
-
-        Some(buffer)
-    } else {
-        None
+        _ => {
+            if edited {
+                state.sender.send(remove).await?;
+            }
+            return Ok(());
+        }
     };
 
     let stored_message = StoredMessage {
         chat_id: message.chat.id.0,
         message_id: message.id.0,
-        user_id: user.id.0,
+        user_id,
         content_type,
         text,
         file_id: file_id.map(|id| id.0),
@@ -100,10 +119,13 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, bot: Bot) ->
         updated_at,
     };
 
-    permit.send(WorkerPayload {
-        message: stored_message,
-        buffer,
-    });
-
+    let started = std::time::Instant::now();
+    state
+        .sender
+        .send(WorkerPayload::Index(stored_message))
+        .await?;
+    tracing::debug!(message_id = message.id.0, kind = ?content_type, edited,
+        remaining_slots = state.sender.capacity(), wait_ms = started.elapsed().as_millis() as u64,
+        "Queued message");
     Ok(())
 }

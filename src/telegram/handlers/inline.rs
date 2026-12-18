@@ -1,6 +1,11 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
+use futures::{StreamExt, stream};
 use teloxide::{
     prelude::*,
     types::{
@@ -10,55 +15,45 @@ use teloxide::{
         InputMessageContentText, User, UserId,
     },
 };
-use tokio::task::JoinSet;
 
-use crate::models::message::ContentType;
+use crate::models::message::{ContentType, Message as StoredMessage};
 use crate::state::BotState;
-use crate::storage::vector_store::SearchResult;
 
 const PAGE_SIZE: u64 = 50;
 
-async fn fetch_profiles(bot: &Bot, state: &BotState, hits: &[SearchResult]) {
-    let missing: HashSet<UserId> = {
-        let profiles = state.profiles.read().await;
+async fn fetch_profiles(bot: &Bot, state: &BotState, hits: &[StoredMessage]) {
+    let missing: HashSet<_> = hits
+        .iter()
+        .map(|hit| UserId(hit.user_id))
+        .filter(|id| !state.profiles.contains_key(id))
+        .collect();
 
-        hits.iter()
-            .map(|hit| UserId(hit.message.user_id))
-            .filter(|id| !profiles.contains_key(id))
-            .collect()
-    };
-
-    let mut tasks = JoinSet::new();
-
-    let chat_id = ChatId(state.chat_id);
-    for user_id in missing {
-        let bot = bot.clone();
-
-        tasks.spawn(async move {
-            bot.get_chat_member(chat_id, user_id)
-                .await
-                .map(|member| member.user)
-        });
-    }
-
-    while let Some(result) = tasks.join_next().await {
-        match result {
-            Ok(Ok(user)) => {
-                state.profiles.write().await.insert(user.id, user);
-            }
-            Ok(Err(err)) => {
-                eprintln!("Failed to fetch profile: {err}");
-            }
-            Err(err) => {
-                eprintln!("Profile task failed: {err}");
-            }
-        }
+    tracing::trace!(missing = missing.len(), hits = hits.len(), "Profile lookup");
+    let lookups = stream::iter(missing).for_each_concurrent(4, |id| async move {
+        // Coalesce concurrent misses for one author. A failed request stays uncached.
+        state
+            .profiles
+            .optionally_get_with(id, async {
+                let _permit = state.profile_requests.acquire().await.ok()?;
+                match bot.get_chat_member(ChatId(state.chat_id), id).await {
+                    Ok(member) => Some(member.user),
+                    Err(_) => {
+                        tracing::trace!("Profile lookup failed");
+                        None
+                    }
+                }
+            })
+            .await;
+    });
+    if tokio::time::timeout(Duration::from_millis(750), lookups)
+        .await
+        .is_err()
+    {
+        tracing::debug!("Profile lookup timed out, using fallback names");
     }
 }
 
-fn to_inline_result(hit: SearchResult, user: Option<&User>) -> Option<InlineQueryResult> {
-    let message = hit.message;
-
+fn to_inline_result(message: StoredMessage, user: Option<&User>) -> Option<InlineQueryResult> {
     let url = message.message_url.as_deref()?.parse().ok()?;
 
     let id = format!("{}_{}", message.chat_id, message.message_id);
@@ -146,6 +141,7 @@ fn to_inline_result(hit: SearchResult, user: Option<&User>) -> Option<InlineQuer
 }
 
 pub async fn handle_inline(bot: Bot, q: InlineQuery, state: Arc<BotState>) -> Result<()> {
+    let started = Instant::now();
     let query = q.query.trim();
 
     if query.is_empty() {
@@ -157,10 +153,13 @@ pub async fn handle_inline(bot: Bot, q: InlineQuery, state: Arc<BotState>) -> Re
         return Ok(());
     }
 
-    let authorized = bot
-        .get_chat_member(ChatId(state.chat_id), q.from.id)
-        .await
-        .is_ok_and(|member| member.is_present());
+    let authorized = match bot.get_chat_member(ChatId(state.chat_id), q.from.id).await {
+        Ok(member) => member.is_present(),
+        Err(_) => {
+            tracing::warn!("Could not verify membership, denying search");
+            false
+        }
+    };
 
     if !authorized {
         bot.answer_inline_query(q.id, Vec::new())
@@ -182,30 +181,34 @@ pub async fn handle_inline(bot: Bot, q: InlineQuery, state: Arc<BotState>) -> Re
 
     let next_offset = if hits.len() > PAGE_SIZE as usize {
         hits.pop();
-        (offset + PAGE_SIZE).to_string()
+        offset.saturating_add(PAGE_SIZE).to_string()
     } else {
         String::new()
     };
 
     fetch_profiles(&bot, &state, &hits).await;
 
-    let results: Vec<InlineQueryResult> = {
-        let profiles = state.profiles.read().await;
+    let mut results = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let user = state.profiles.get(&UserId(hit.user_id)).await;
+        if let Some(result) = to_inline_result(hit, user.as_ref()) {
+            results.push(result);
+        }
+    }
 
-        hits.into_iter()
-            .filter_map(|hit| {
-                let user = profiles.get(&UserId(hit.message.user_id));
-
-                to_inline_result(hit, user)
-            })
-            .collect()
-    };
-
+    let count = results.len();
     bot.answer_inline_query(q.id, results)
         .next_offset(next_offset)
         .cache_time(0)
         .is_personal(true)
         .await?;
 
+    tracing::debug!(
+        query_bytes = query.len(),
+        offset,
+        count,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "Answered inline query"
+    );
     Ok(())
 }

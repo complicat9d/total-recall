@@ -2,29 +2,19 @@ use anyhow::{Context, Result};
 use qdrant_client::{
     Payload, Qdrant,
     qdrant::{
-        Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, Distance, FieldType,
-        Filter, QueryPointsBuilder, VectorParamsBuilder,
+        Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
+        Distance, FieldType, Filter, PointStruct, PointsIdsList, QueryPointsBuilder,
+        UpsertPointsBuilder, VectorParamsBuilder,
     },
 };
 
 use crate::config::VSConfig;
+use crate::embedding::model::DIM;
 use crate::models::message::Message;
 
-const PAYLOAD_INDEXES: &[(&str, FieldType)] = &[
-    ("chat_id", FieldType::Integer),
-    ("user_id", FieldType::Integer),
-    ("content_type", FieldType::Keyword),
-];
-
-#[derive(Debug)]
-pub struct SearchResult {
-    pub message: Message,
-    pub score: f32,
-}
-
 pub struct VectorStore {
-    pub client: Qdrant,
-    pub collection: String,
+    client: Qdrant,
+    collection: String,
 }
 
 impl VectorStore {
@@ -45,9 +35,10 @@ impl VectorStore {
             self.client
                 .create_collection(
                     CreateCollectionBuilder::new(&self.collection)
-                        .vectors_config(VectorParamsBuilder::new(384, Distance::Cosine)),
+                        .vectors_config(VectorParamsBuilder::new(DIM as u64, Distance::Cosine)),
                 )
                 .await?;
+            tracing::info!("Created Qdrant collection");
         }
 
         Ok(())
@@ -61,17 +52,42 @@ impl VectorStore {
             .context(format!("Collection {} is missing", self.collection))?
             .payload_schema;
 
-        for &(field, field_type) in PAYLOAD_INDEXES {
-            if !schema.contains_key(field) {
-                self.client
-                    .create_field_index(
-                        CreateFieldIndexCollectionBuilder::new(&self.collection, field, field_type)
-                            .wait(true),
+        if !schema.contains_key("chat_id") {
+            self.client
+                .create_field_index(
+                    CreateFieldIndexCollectionBuilder::new(
+                        &self.collection,
+                        "chat_id",
+                        FieldType::Integer,
                     )
-                    .await?;
-            }
+                    .wait(true),
+                )
+                .await?;
+            tracing::info!("Created chat_id index");
         }
 
+        Ok(())
+    }
+
+    pub async fn upsert(&self, point: PointStruct) -> Result<()> {
+        self.client
+            .upsert_points(UpsertPointsBuilder::new(&self.collection, vec![point]).wait(true))
+            .await?;
+        Ok(())
+    }
+
+    // Only for edits without a replacement vector. Ordinary edits use upsert alone.
+    pub async fn remove(&self, chat_id: i64, message_id: i32) -> Result<()> {
+        let id = super::message::point_id(chat_id, message_id);
+        self.client
+            .delete_points(
+                DeletePointsBuilder::new(&self.collection)
+                    .points(PointsIdsList {
+                        ids: vec![id.to_string().into()],
+                    })
+                    .wait(true),
+            )
+            .await?;
         Ok(())
     }
 
@@ -81,7 +97,8 @@ impl VectorStore {
         chat_id: i64,
         limit: u64,
         offset: u64,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<Vec<Message>> {
+        let started = std::time::Instant::now();
         let request = QueryPointsBuilder::new(&self.collection)
             .query(embedding)
             .filter(Filter::must([Condition::matches("chat_id", chat_id)]))
@@ -91,18 +108,17 @@ impl VectorStore {
             .with_vectors(false);
 
         let response = self.client.query(request).await?;
+        tracing::debug!(
+            offset,
+            count = response.result.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "Qdrant search completed"
+        );
 
         response
             .result
             .into_iter()
-            .map(|point| {
-                let message = Payload::from(point.payload).deserialize::<Message>()?;
-
-                Ok(SearchResult {
-                    message,
-                    score: point.score,
-                })
-            })
+            .map(|point| Ok(Payload::from(point.payload).deserialize::<Message>()?))
             .collect()
     }
 }

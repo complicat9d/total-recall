@@ -1,7 +1,5 @@
-use std::env::var;
-use std::fs::read;
-
 use anyhow::{Context, Result};
+use std::env::var;
 
 pub struct VSConfig {
     pub url: String,
@@ -25,48 +23,61 @@ pub struct LLMConfig {
     pub api_key: String,
     pub model: String,
     pub prompt: String,
-    pub allow_llm_transcription: bool,
 }
 
 pub struct Config {
     pub qdrant: VSConfig,
     pub tl: TLConfig,
     pub hf: HFConfig,
-    pub llm: LLMConfig,
+    pub llm: Option<LLMConfig>,
+}
+
+fn required(key: &str) -> Result<String> {
+    var(key)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .with_context(|| format!("{key} not supplied"))
+}
+
+impl LLMConfig {
+    fn load(enabled: bool) -> Result<Option<Self>> {
+        if !enabled {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            api_key: required("LLM_API_KEY")?,
+            model: required("LLM_MODEL_NAME")?,
+            prompt: std::fs::read_to_string("data/prompt.md")
+                .context("Failed to load data/prompt.md")?,
+        }))
+    }
 }
 
 impl Config {
     pub fn from_env() -> Result<Self> {
+        let enabled = var("ALLOW_LLM_TRANSCRIPTION")
+            .unwrap_or_else(|_| "false".into())
+            .parse::<bool>()
+            .context("Invalid ALLOW_LLM_TRANSCRIPTION")?;
         Ok(Self {
             qdrant: VSConfig {
-                url: var("QDRANT_URL").context("QDRANT_URL not supplied")?,
-                collection: var("QDRANT_COLLECTION").context("QDRANT_COLLECTION not supplied")?,
+                url: required("QDRANT_URL")?,
+                collection: required("QDRANT_COLLECTION")?,
             },
             tl: TLConfig {
-                token: var("TELOXIDE_TOKEN").context("TELOXIDE_TOKEN not supplied")?,
-                chat_id: var("TARGET_CHAT_ID")
-                    .context("TARGET_CHAT_ID not supplied")?
-                    .parse::<i64>()?,
+                token: required("TELOXIDE_TOKEN")?,
+                chat_id: required("TARGET_CHAT_ID")?
+                    .parse()
+                    .context("Invalid TARGET_CHAT_ID")?,
             },
             hf: HFConfig {
-                owner: var("HF_MODEL_OWNER").context("HF_MODEL_OWNER not supplied")?,
-                model: var("HF_MODEL_NAME").context("HF_MODEL_NAME not supplied")?,
-                tokenizer_file: var("HF_TOKENIZER_FILE")
-                    .context("HF_TOKENIZER_FILE not supplied")?,
-                model_file: var("HF_MODEL_FILE").context("HF_MODEL_NAME not supplied")?,
-                cache_dir: var("HF_LOCAL_CACHE_DIR").context("HF_LOCAL_CACHE_DIR not supplied")?,
+                owner: required("HF_MODEL_OWNER")?,
+                model: required("HF_MODEL_NAME")?,
+                tokenizer_file: required("HF_TOKENIZER_FILE")?,
+                model_file: required("HF_MODEL_FILE")?,
+                cache_dir: required("HF_LOCAL_CACHE_DIR")?,
             },
-            llm: LLMConfig {
-                api_key: var("LLM_API_KEY").context("GEMINI_API_KEY not supplied")?,
-                model: var("LLM_MODEL_NAME").context("GEMINI_API_KEY not supplied")?,
-                prompt: String::from_utf8(
-                    read("data/prompt.md")
-                        .context("System prompt for LLM has not been provided")?,
-                )?,
-                allow_llm_transcription: var("ALLOW_LLM_TRANSCRIPTION")
-                    .context("GEMINI_API_KEY not supplied")?
-                    .parse::<bool>()?,
-            },
+            llm: LLMConfig::load(enabled)?,
         })
     }
 }

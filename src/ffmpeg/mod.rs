@@ -3,6 +3,7 @@ use std::process::Stdio;
 use tokio::{io::AsyncWriteExt, process::Command};
 
 pub async fn run(buffer: &[u8], args: &[&str]) -> Result<Vec<u8>> {
+    let started = std::time::Instant::now();
     let mut child = Command::new("ffmpeg")
         .args(["-v", "error", "-i", "pipe:0"])
         .args(args)
@@ -31,6 +32,12 @@ pub async fn run(buffer: &[u8], args: &[&str]) -> Result<Vec<u8>> {
         }
     }
 
+    tracing::trace!(
+        input_bytes = buffer.len(),
+        output_bytes = output.stdout.len(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "FFmpeg compression completed"
+    );
     Ok(output.stdout)
 }
 

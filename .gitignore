@@ -32,3 +32,4 @@ rustc-ice-*.txt
 .cache
 .env
 .DS_Store
+/cache/

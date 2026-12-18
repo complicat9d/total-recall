@@ -19,6 +19,7 @@ impl HFModelRepo {
     }
 
     pub async fn download_file(&self, filename: &str) -> Result<std::path::PathBuf> {
+        tracing::info!(filename, "Loading model artifact");
         Ok(self
             .hf_client
             .download_file()

@@ -1,58 +1,63 @@
-use std::sync::Arc;
+use moka::future::Cache;
+use std::{sync::Arc, time::Duration};
 
 mod config;
 mod embedding;
 mod ffmpeg;
+mod logging;
 mod models;
 mod scheduler;
 mod state;
 mod storage;
 mod telegram;
-mod utils;
+mod transcription;
 
 use config::Config;
 use embedding::hf::HFModelRepo;
 use embedding::model::Embedder;
-use gemini_rust::Gemini;
 use state::{BotState, SchedulerState, WorkerPayload};
 use storage::vector_store::VectorStore;
+use transcription::Transcriber;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
+    logging::init();
     let config = Config::from_env()?;
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), model = %config.hf.model,
+        transcription = config.llm.is_some(), "Starting Total Recall");
+
     let hf = HFModelRepo::from_config(&config.hf)?;
     let (model_path, tokenizer_path) = tokio::try_join!(
         hf.download_file(&config.hf.model_file),
         hf.download_file(&config.hf.tokenizer_file),
     )?;
-
     let (sender, receiver) = tokio::sync::mpsc::channel::<WorkerPayload>(8);
-    let llm = Gemini::new(&config.llm.api_key)?;
+    let transcriber = config.llm.map(Transcriber::new).transpose()?;
     let vector_store = Arc::new(VectorStore::from_config(&config.qdrant).await?);
     let embedder = Embedder::new(&model_path, &tokenizer_path)?;
-
+    let bot = teloxide::Bot::new(config.tl.token);
     let bot_state = Arc::new(BotState {
         sender,
         vector_store: vector_store.clone(),
         embedder: embedder.clone(),
-        chat_id: config.tl.chat_id.clone(),
-        profiles: Default::default(),
+        chat_id: config.tl.chat_id,
+        profiles: Cache::builder()
+            .max_capacity(10_000)
+            .time_to_live(Duration::from_secs(24 * 3600))
+            .build(),
+        profile_requests: tokio::sync::Semaphore::new(4),
     });
-
-    let mut scheduler_state = SchedulerState {
+    let worker = SchedulerState {
         receiver,
         vector_store,
         embedder,
-        llm,
+        bot: bot.clone(),
+        transcriber,
     };
-
     let (bot_result, _) = tokio::join!(
-        telegram::bot::run(&config.tl, bot_state),
-        scheduler::worker::run(&mut scheduler_state, &config.llm),
+        telegram::bot::run(bot, bot_state),
+        scheduler::worker::run(worker),
     );
-
-    bot_result?;
-
-    Ok(())
+    bot_result
 }

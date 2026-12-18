@@ -4,12 +4,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates cmake libssl-dev pkg-config protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
-COPY Cargo.toml Cargo.lock* build.rs* ./
+COPY Cargo.toml Cargo.lock ./
 COPY src/ ./src/
 ARG CARGO_BUILD_JOBS=2
 # ort-sys downloads and statically links the CPU runtime with default features.
 RUN set -eu; \
-    if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi; \
     cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" --bin total-recall; \
     install -Ds -m755 target/release/total-recall /out/total-recall
 
@@ -32,7 +31,7 @@ RUN set -eu; \
 COPY --from=build /out/total-recall /usr/local/bin/total-recall
 
 WORKDIR /app
-COPY data/ ./data/
+COPY data/prompt.md ./data/prompt.md
 
 USER 10001:10001
 RUN set -eu; \

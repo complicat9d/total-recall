@@ -1,78 +1,127 @@
-use anyhow::Result;
-use gemini_rust::Gemini;
-use qdrant_client::qdrant::UpsertPointsBuilder;
+use std::time::{Duration, Instant};
 
-use crate::config::LLMConfig;
-use crate::state::{SchedulerState, WorkerPayload};
-use crate::storage::base::VectorStoreModel;
-use crate::utils::get_content;
+use anyhow::{Context, Result, ensure};
+use futures::StreamExt;
+use teloxide::{net::Download, prelude::*, types::FileId};
+use tokio::time::timeout;
+use tracing::{debug, error, info, instrument, trace, warn};
 
-async fn transcribe(llm: &Gemini, config: &LLMConfig, buffer: &[u8]) -> Result<String> {
-    let content = get_content(buffer).await?;
+use crate::{
+    models::message::Message as StoredMessage,
+    state::{SchedulerState, WorkerPayload},
+    storage::base::VectorStoreModel,
+};
 
-    let response = llm
-        .create_interaction()
-        .with_model(&config.model)
-        .with_system_instruction(&config.prompt)
-        .with_content_input(vec![content])
-        .execute()
-        .await?;
+const MAX_MEDIA_BYTES: usize = 20 * 1024 * 1024;
 
-    Ok(response.output_text())
+async fn download(bot: &Bot, id: &str) -> Result<Vec<u8>> {
+    let started = Instant::now();
+    let file = bot.get_file(FileId(id.to_owned())).await?;
+    let stream = bot.download_file_stream(&file.path);
+    futures::pin_mut!(stream);
+    let mut buffer = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        ensure!(
+            buffer.len() + chunk.len() <= MAX_MEDIA_BYTES,
+            "Media exceeds limit"
+        );
+        buffer.extend_from_slice(&chunk);
+    }
+    trace!(
+        bytes = buffer.len(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "Downloaded media"
+    );
+    Ok(buffer)
 }
 
-async fn process(
-    state: &mut SchedulerState,
-    config: &LLMConfig,
-    task: WorkerPayload,
-) -> Result<()> {
-    let mut message = task.message;
+#[instrument(name = "index_message", level = "debug", skip_all, fields(
+    message_id = message.message_id, kind = ?message.content_type,
+    edited = message.updated_at.is_some()
+))]
+async fn process(state: &SchedulerState, mut message: StoredMessage) -> Result<()> {
+    let started = Instant::now();
     let mut text = message.text.take().unwrap_or_default();
-
-    if let Some(buffer) = task.buffer
-        && config.allow_llm_transcription
-    {
-        match transcribe(&state.llm, config, &buffer).await {
-            Ok(transcription) if !transcription.trim().is_empty() => {
+    if let (Some(transcriber), Some(id)) = (&state.transcriber, &message.file_id) {
+        let media = async {
+            let buffer = download(&state.bot, id)
+                .await
+                .context("Media download failed")?;
+            transcriber
+                .transcribe(&buffer)
+                .await
+                .context("Transcription failed")
+        };
+        match timeout(Duration::from_secs(90), media).await {
+            Ok(Ok(transcript)) if !transcript.trim().is_empty() => {
                 if !text.is_empty() {
                     text.push('\n');
                 }
-
-                text.push_str(&transcription);
+                text.push_str(&transcript);
             }
-            Ok(_) => {}
-            Err(err) => {
-                eprintln!("Transcription failed: {err:#}");
+            Ok(Ok(_)) => debug!("Empty transcription"),
+            Ok(Err(err)) => {
+                warn!(stage = %err, fallback = !text.trim().is_empty(), "Media processing failed")
             }
+            Err(_) => warn!("Media processing timed out"),
         }
     }
-
     if text.trim().is_empty() {
+        if message.updated_at.is_some() {
+            state
+                .vector_store
+                .remove(message.chat_id, message.message_id)
+                .await
+                .context("Qdrant delete failed")?;
+        } else {
+            debug!("No searchable content");
+        }
         return Ok(());
     }
 
-    let embedding = state.embedder.embed(&text).await?;
-
+    let embedding = state
+        .embedder
+        .embed(&text)
+        .await
+        .context("Embedding failed")?;
     message.text = Some(text);
-
-    let point = message.to_point(embedding)?;
-
+    let point = message
+        .to_point(embedding)
+        .context("Point serialization failed")?;
     state
         .vector_store
-        .client
-        .upsert_points(UpsertPointsBuilder::new(
-            &state.vector_store.collection,
-            vec![point],
-        ))
-        .await?;
-
+        .upsert(point)
+        .await
+        .context("Qdrant upsert failed")?;
+    debug!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "Message indexed"
+    );
     Ok(())
 }
 
-pub async fn run(state: &mut SchedulerState, config: &LLMConfig) {
+pub async fn run(mut state: SchedulerState) {
+    info!("Indexing worker started");
     while let Some(task) = state.receiver.recv().await {
-        if let Err(err) = process(state, config, task).await {
-            eprintln!("Worker failed: {err:#}");
+        let (id, result) = match task {
+            WorkerPayload::Index(message) => (message.message_id, process(&state, message).await),
+            WorkerPayload::Remove {
+                chat_id,
+                message_id,
+            } => (
+                message_id,
+                state
+                    .vector_store
+                    .remove(chat_id, message_id)
+                    .await
+                    .context("Qdrant delete failed"),
+            ),
+        };
+        if let Err(err) = result {
+            // Display only the outer, static context. Raw upstream errors may contain secrets.
+            error!(message_id = id, stage = %err, "Indexing failed");
         }
     }
+    info!("Indexing worker stopped");
 }

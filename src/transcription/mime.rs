@@ -39,6 +39,11 @@ pub fn get_mime_type<T: DeserializeOwned>(buffer: &[u8]) -> Result<T> {
 pub async fn get_content(buffer: &[u8]) -> Result<InteractionContent> {
     let mime_type = get_mime_type::<MediaMimeType>(buffer)?;
 
+    match &mime_type {
+        MediaMimeType::Audio(kind) => tracing::trace!(?kind, "Preparing audio"),
+        MediaMimeType::Video(kind) => tracing::trace!(?kind, "Preparing video"),
+        _ => {}
+    }
     Ok(match mime_type {
         MediaMimeType::Image(ImageMimeType::Gif) | MediaMimeType::Video(_) => {
             let compressed = compress_video(buffer, 120, 3, 640, 28).await?;

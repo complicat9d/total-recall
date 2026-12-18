@@ -1,19 +1,22 @@
-use std::{collections::HashMap, sync::Arc};
-
-use gemini_rust::Gemini;
-use teloxide::types::{User, UserId};
+use moka::future::Cache;
+use std::sync::Arc;
+use teloxide::{
+    Bot,
+    types::{User, UserId},
+};
 use tokio::sync::{
-    RwLock,
+    Semaphore,
     mpsc::{Receiver, Sender},
 };
 
 use crate::embedding::model::Embedder;
 use crate::models::message::Message;
 use crate::storage::vector_store::VectorStore;
+use crate::transcription::Transcriber;
 
-pub struct WorkerPayload {
-    pub message: Message,
-    pub buffer: Option<Vec<u8>>,
+pub enum WorkerPayload {
+    Index(Message),
+    Remove { chat_id: i64, message_id: i32 },
 }
 
 pub struct BotState {
@@ -21,12 +24,14 @@ pub struct BotState {
     pub vector_store: Arc<VectorStore>,
     pub embedder: Embedder,
     pub chat_id: i64,
-    pub profiles: RwLock<HashMap<UserId, User>>,
+    pub profiles: Cache<UserId, User>,
+    pub profile_requests: Semaphore,
 }
 
 pub struct SchedulerState {
     pub vector_store: Arc<VectorStore>,
     pub embedder: Embedder,
-    pub llm: Gemini,
+    pub transcriber: Option<Transcriber>,
+    pub bot: Bot,
     pub receiver: Receiver<WorkerPayload>,
 }

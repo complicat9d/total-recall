@@ -9,18 +9,20 @@ base64 = "0.23.1"
 chrono = { version = "0.4.46", features = ["serde"] }
 dotenvy = "0.15.7"
 dptree = "0.5.1"
+futures = "0.3.34"
 gemini-rust = "3.0.0"
 hf-hub = "1.0.0"
 infer = "0.22.0"
+moka = { version = "0.12.16", features = ["future"] }
 ort = "2.0.0-rc.15"
 qdrant-client = "1.20.0"
 serde = "1.0.230"
 serde_json = "1.0.157"
-teloxide = "0.17.0"
+teloxide = { version = "0.17.0", features = ["macros"] }
 tokenizers = "0.23.2"
-tokio = { version = "1.54.2", features = ["process", "io-util"] }
+tokio = { version = "1.54.2", features = ["process", "io-util", "time", "sync", "rt-multi-thread", "macros"] }
 tracing = "0.1.45"
-tracing-subscriber = "0.3.24"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v5", "serde"] }
 
 [profile.release]
