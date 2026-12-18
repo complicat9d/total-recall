@@ -1,0 +1,28 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    restart: unless-stopped
+    volumes:
+      - qdrant_storage:/qdrant/storage
+  total-recall:
+    depends_on:
+      - qdrant
+    image: "ghcr.io/complicat9d/total-recall:${APP_VERSION}"
+    init: true
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+    env_file:
+      - .env
+    environment:
+      - "ALLOW_LLM_TRANSCRIPTION=${ALLOW_LLM_TRANSCRIPTION:-false}"
+      - "QDRANT_URL=http://qdrant:6334"
+    volumes:
+      - model_cache:/app/cache
+
+volumes:
+  qdrant_storage:
+  model_cache:
