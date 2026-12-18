@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use teloxide::{
     prelude::*,
-    types::{MediaKind, MessageEntityKind, MessageKind},
+    types::{Me, MediaKind, MessageEntityKind, MessageKind},
 };
 
 use crate::models::message::{ContentType, Message as StoredMessage};
@@ -21,7 +21,11 @@ fn in_scope(message: &Message, target: i64) -> bool {
     message.chat.id.0 == target && message.from.is_some()
 }
 
-pub async fn handle_message(message: Message, state: Arc<BotState>) -> Result<()> {
+pub async fn handle_message(message: Message, state: Arc<BotState>, me: Me) -> Result<()> {
+    if message.via_bot.as_ref().is_some_and(|bot| bot.id == me.id) {
+        return Ok(());
+    }
+
     if !in_scope(&message, state.chat_id) {
         return Ok(());
     }

@@ -8,19 +8,30 @@ permissions:
   contents: read
   packages: write
 
+env:
+  TAG: ${{ github.event.release.tag_name }}
+
 jobs:
-  publish:
-    runs-on: ubuntu-latest
+  build:
+    name: Build Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
-      - name: Validate the release tag
-        env:
-          TAG: ${{ github.event.release.tag_name }}
+      - name: Validate release tag and prepare image name
+        shell: bash
         run: |
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ || ${#TAG} -gt 128 ]]; then
-            echo "Use a tag such as v0.1.0 or v0.1.0-rc.1" >&2
+            echo "Use a tag such as v0.1.1 or v0.1.1-rc.1" >&2
             exit 1
           fi
-          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:$TAG" >> "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,28 +45,48 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push the Linux image
-        id: publish
+      # Staging tags are unique to the workflow run. Retrying a failed job
+      # reuses the successful job's staging tag from the same run.
+      - name: Build and push native image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           push: true
-          tags: ${{ env.IMAGE }}
+          tags: ${{ env.IMAGE }}:build-${{ github.run_id }}-${{ matrix.arch }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ github.event.release.tag_name }}
-          # The current Dockerfile installs FFmpeg only when this argument is true.
-          # compose.prod.yaml sets the runtime flag independently.
+            org.opencontainers.image.version=${{ env.TAG }}
           build-args: |
             ALLOW_LLM_TRANSCRIPTION=true
             CARGO_BUILD_JOBS=2
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=total-recall-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=total-recall-${{ matrix.arch }}
 
-      - name: Record the published image
-        env:
-          DIGEST: ${{ steps.publish.outputs.digest }}
+  publish:
+    name: Publish multi-platform release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish and verify both platforms
+        shell: bash
         run: |
-          printf 'Image `%s`\n\nDigest `%s`\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          ref="$image:$TAG"
+          docker buildx imagetools create --tag "$ref" \
+            "$image:build-$GITHUB_RUN_ID-amd64" \
+            "$image:build-$GITHUB_RUN_ID-arm64"
+          docker buildx imagetools inspect --raw "$ref" | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture]
+            | (index("amd64") != null and index("arm64") != null)'
+          docker buildx imagetools inspect "$ref" | tee -a "$GITHUB_STEP_SUMMARY"
