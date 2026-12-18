@@ -80,11 +80,13 @@ impl VectorStore {
         embedding: Vec<f32>,
         chat_id: i64,
         limit: u64,
+        offset: u64,
     ) -> Result<Vec<SearchResult>> {
         let request = QueryPointsBuilder::new(&self.collection)
             .query(embedding)
             .filter(Filter::must([Condition::matches("chat_id", chat_id)]))
             .limit(limit)
+            .offset(offset)
             .with_payload(true)
             .with_vectors(false);
 

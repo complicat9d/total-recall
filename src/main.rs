@@ -1,8 +1,8 @@
-use std::time::Duration;
 use std::sync::Arc;
 
 mod config;
 mod embedding;
+mod ffmpeg;
 mod models;
 mod scheduler;
 mod state;
@@ -36,7 +36,8 @@ async fn main() -> anyhow::Result<()> {
         sender,
         vector_store: vector_store.clone(),
         embedder: embedder.clone(),
-        profiles: Default::default()
+        chat_id: config.tl.chat_id.clone(),
+        profiles: Default::default(),
     });
 
     let mut scheduler_state = SchedulerState {

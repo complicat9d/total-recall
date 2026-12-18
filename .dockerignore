@@ -1,0 +1,12 @@
+# Include the sources needed for cargo build only.
+**
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src/
+!src/**
+!data
+**/.env
+**/.env.*
+**/*.pem
+**/*.key

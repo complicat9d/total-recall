@@ -1,7 +1,6 @@
 use std::{collections::HashSet, sync::Arc};
 
 use anyhow::Result;
-use qdrant_client::qdrant::ScrollPoints;
 use teloxide::{
     prelude::*,
     types::{
@@ -17,7 +16,7 @@ use crate::models::message::ContentType;
 use crate::state::BotState;
 use crate::storage::vector_store::SearchResult;
 
-const CHAT_ID: i64 = -1003254448131;
+const PAGE_SIZE: u64 = 50;
 
 async fn fetch_profiles(bot: &Bot, state: &BotState, hits: &[SearchResult]) {
     let missing: HashSet<UserId> = {
@@ -31,11 +30,12 @@ async fn fetch_profiles(bot: &Bot, state: &BotState, hits: &[SearchResult]) {
 
     let mut tasks = JoinSet::new();
 
+    let chat_id = ChatId(state.chat_id);
     for user_id in missing {
         let bot = bot.clone();
 
         tasks.spawn(async move {
-            bot.get_chat_member(ChatId(CHAT_ID), user_id)
+            bot.get_chat_member(chat_id, user_id)
                 .await
                 .map(|member| member.user)
         });
@@ -156,20 +156,9 @@ pub async fn handle_inline(bot: Bot, q: InlineQuery, state: Arc<BotState>) -> Re
 
         return Ok(());
     }
-    dbg!(
-        "Collection contents: {:#?}",
-        state
-            .vector_store
-            .client
-            .scroll(ScrollPoints {
-                collection_name: state.vector_store.collection.clone(),
-                ..Default::default()
-            })
-            .await?
-    );
 
     let authorized = bot
-        .get_chat_member(ChatId(CHAT_ID), q.from.id)
+        .get_chat_member(ChatId(state.chat_id), q.from.id)
         .await
         .is_ok_and(|member| member.is_present());
 
@@ -182,9 +171,21 @@ pub async fn handle_inline(bot: Bot, q: InlineQuery, state: Arc<BotState>) -> Re
         return Ok(());
     }
 
+    let offset = q.offset.parse::<u64>().unwrap_or_default();
+
     let embedding = state.embedder.embed(query).await?;
 
-    let hits = state.vector_store.search(embedding, CHAT_ID, 20).await?;
+    let mut hits = state
+        .vector_store
+        .search(embedding, state.chat_id, PAGE_SIZE + 1, offset)
+        .await?;
+
+    let next_offset = if hits.len() > PAGE_SIZE as usize {
+        hits.pop();
+        (offset + PAGE_SIZE).to_string()
+    } else {
+        String::new()
+    };
 
     fetch_profiles(&bot, &state, &hits).await;
 
@@ -201,6 +202,7 @@ pub async fn handle_inline(bot: Bot, q: InlineQuery, state: Arc<BotState>) -> Re
     };
 
     bot.answer_inline_query(q.id, results)
+        .next_offset(next_offset)
         .cache_time(0)
         .is_personal(true)
         .await?;

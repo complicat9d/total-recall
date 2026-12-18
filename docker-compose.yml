@@ -7,6 +7,22 @@ services:
       - "6334:6334"
     volumes:
       - qdrant_storage:/qdrant/storage
+  total-recall:
+    build:
+      context: .
+      args:
+        ALLOW_LLM_TRANSCRIPTION: "${ALLOW_LLM_TRANSCRIPTION:-false}"
+        CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-2}"
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - "ALLOW_LLM_TRANSCRIPTION=${ALLOW_LLM_TRANSCRIPTION:-false}"
+      - "QDRANT_URL=http://qdrant:6334"
+    volumes:
+      - model_cache:/app/cache
 
 volumes:
   qdrant_storage:
+  model_cache:

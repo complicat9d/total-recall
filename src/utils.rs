@@ -11,6 +11,8 @@ use serde::{
     },
 };
 
+use crate::ffmpeg::{compress_audio, compress_video};
+
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum MediaMimeType {
@@ -34,22 +36,31 @@ pub fn get_mime_type<T: DeserializeOwned>(buffer: &[u8]) -> Result<T> {
     Ok(T::deserialize(StrDeserializer::<Error>::new(mime))?)
 }
 
-pub fn get_content(buffer: &[u8]) -> Result<InteractionContent> {
+pub async fn get_content(buffer: &[u8]) -> Result<InteractionContent> {
     let mime_type = get_mime_type::<MediaMimeType>(buffer)?;
-    let data = STANDARD.encode(buffer);
 
     Ok(match mime_type {
-        MediaMimeType::Image(mime) => InteractionContent::image(data, mime),
+        MediaMimeType::Image(ImageMimeType::Gif) | MediaMimeType::Video(_) => {
+            let compressed = compress_video(buffer, 120, 3, 640, 28).await?;
 
-        MediaMimeType::Audio(mime) => InteractionContent::audio(data, mime),
+            InteractionContent::Video {
+                data: Some(STANDARD.encode(compressed)),
+                mime_type: Some(VideoMimeType::Mp4),
+                uri: None,
+                resolution: None,
+            }
+        }
 
-        MediaMimeType::Document(mime) => InteractionContent::document(data, mime),
+        MediaMimeType::Audio(_) => {
+            let compressed = compress_audio(buffer, 120, 48).await?;
 
-        MediaMimeType::Video(mime) => InteractionContent::Video {
-            data: Some(data),
-            mime_type: Some(mime),
-            uri: None,
-            resolution: None,
-        },
+            InteractionContent::audio(STANDARD.encode(compressed), AudioMimeType::Mpeg)
+        }
+
+        MediaMimeType::Image(mime) => InteractionContent::image(STANDARD.encode(buffer), mime),
+
+        MediaMimeType::Document(mime) => {
+            InteractionContent::document(STANDARD.encode(buffer), mime)
+        }
     })
 }

@@ -8,7 +8,7 @@ use crate::storage::base::VectorStoreModel;
 use crate::utils::get_content;
 
 async fn transcribe(llm: &Gemini, config: &LLMConfig, buffer: &[u8]) -> Result<String> {
-    let content = get_content(buffer)?;
+    let content = get_content(buffer).await?;
 
     let response = llm
         .create_interaction()
@@ -21,7 +21,6 @@ async fn transcribe(llm: &Gemini, config: &LLMConfig, buffer: &[u8]) -> Result<S
     Ok(response.output_text())
 }
 
-// TODO: add video and audio trimming
 async fn process(
     state: &mut SchedulerState,
     config: &LLMConfig,
@@ -30,7 +29,9 @@ async fn process(
     let mut message = task.message;
     let mut text = message.text.take().unwrap_or_default();
 
-    if let Some(buffer) = task.buffer {
+    if let Some(buffer) = task.buffer
+        && config.allow_llm_transcription
+    {
         match transcribe(&state.llm, config, &buffer).await {
             Ok(transcription) if !transcription.trim().is_empty() => {
                 if !text.is_empty() {

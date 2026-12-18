@@ -1,10 +1,7 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::Result;
-use ort::{
-    session::Session,
-    value::{Shape, Tensor},
-};
+use ort::{session::Session, value::Tensor};
 use tokenizers::Tokenizer;
 use tokio::{sync::Mutex, task::spawn_blocking};
 
@@ -19,11 +16,17 @@ struct Model {
 }
 
 impl Embedder {
-    pub fn new(model_path: &Path, tokenizer_path: &Path) -> Result<Self> {
+    fn create_session(model_path: &Path) -> ort::Result<Session> {
         let env = ort::init().build()?;
 
-        let session = Session::builder(&env)?.commit_from_file(model_path)?;
+        Session::builder(&env)?
+            .with_intra_threads(2)?
+            .with_inter_threads(1)?
+            .commit_from_file(model_path)
+    }
 
+    pub fn new(model_path: &Path, tokenizer_path: &Path) -> Result<Self> {
+        let session = Self::create_session(model_path)?;
         let tokenizer = Tokenizer::from_file(tokenizer_path).map_err(anyhow::Error::from_boxed)?;
 
         Ok(Self {

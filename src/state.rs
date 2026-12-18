@@ -20,6 +20,7 @@ pub struct BotState {
     pub sender: Sender<WorkerPayload>,
     pub vector_store: Arc<VectorStore>,
     pub embedder: Embedder,
+    pub chat_id: i64,
     pub profiles: RwLock<HashMap<UserId, User>>,
 }
 

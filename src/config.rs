@@ -10,6 +10,7 @@ pub struct VSConfig {
 
 pub struct TLConfig {
     pub token: String,
+    pub chat_id: i64,
 }
 
 pub struct HFConfig {
@@ -24,6 +25,7 @@ pub struct LLMConfig {
     pub api_key: String,
     pub model: String,
     pub prompt: String,
+    pub allow_llm_transcription: bool,
 }
 
 pub struct Config {
@@ -42,6 +44,9 @@ impl Config {
             },
             tl: TLConfig {
                 token: var("TELOXIDE_TOKEN").context("TELOXIDE_TOKEN not supplied")?,
+                chat_id: var("TARGET_CHAT_ID")
+                    .context("TARGET_CHAT_ID not supplied")?
+                    .parse::<i64>()?,
             },
             hf: HFConfig {
                 owner: var("HF_MODEL_OWNER").context("HF_MODEL_OWNER not supplied")?,
@@ -58,6 +63,9 @@ impl Config {
                     read("data/prompt.md")
                         .context("System prompt for LLM has not been provided")?,
                 )?,
+                allow_llm_transcription: var("ALLOW_LLM_TRANSCRIPTION")
+                    .context("GEMINI_API_KEY not supplied")?
+                    .parse::<bool>()?,
             },
         })
     }
