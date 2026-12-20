@@ -15,7 +15,8 @@ services:
     build:
       context: .
       args:
-        CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-2}"
+        BUILD_PROFILE: "${BUILD_PROFILE:-dev}"
+        CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-1}"
     init: true
     restart: unless-stopped
     logging:

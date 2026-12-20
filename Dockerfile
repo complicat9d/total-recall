@@ -1,32 +1,33 @@
 FROM rust:1.100.1-slim-trixie AS chef
-
 WORKDIR /app
+
+ARG BUILD_PROFILE=release
+ARG CARGO_BUILD_JOBS=2
+ENV CARGO_PROFILE_DEV_DEBUG=0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates cmake libssl-dev \
     pkg-config protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
-RUN cargo install cargo-chef --locked --version 0.1.78
-
-ARG CARGO_BUILD_JOBS=2
+RUN cargo install cargo-chef --locked --version 0.1.78 \
+    --profile "$BUILD_PROFILE"
 
 FROM chef AS planner
 COPY . .
-RUN cargo chef prepare --recipe-path /recipe.json
+RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
-COPY --from=planner /recipe.json /recipe.json
+COPY --from=planner /app/recipe.json .
 
-RUN cargo chef cook --release --locked --recipe-path /recipe.json
+RUN cargo chef cook --locked --profile "$BUILD_PROFILE" \
+    --recipe-path recipe.json
 
 COPY . .
-
-RUN cargo install --path . --locked --root /out \
-    && mv /out/bin/* /app-binary
+RUN cargo install --path . --locked --profile "$BUILD_PROFILE" \
+    --bin total-recall --root /out
 
 FROM debian:trixie-slim AS runtime
-
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -38,9 +39,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV HOME=/app \
     HF_HOME=/app/cache/huggingface
 
-COPY --from=builder /app-binary /usr/local/bin/app
+COPY --from=builder /out/bin/total-recall /usr/local/bin/app
 COPY data/ ./data/
 
 USER 10001:10001
-
 ENTRYPOINT ["/usr/local/bin/app"]

@@ -52,7 +52,7 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
-          push: true
+          outputs: type=image,push=true,compression=zstd,compression-level=12,force-compression=true,oci-mediatypes=true
           tags: ${{ env.IMAGE }}:build-${{ github.run_id }}-${{ matrix.arch }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -60,6 +60,7 @@ jobs:
             org.opencontainers.image.version=${{ env.TAG }}
           build-args: |
             CARGO_BUILD_JOBS=2
+            BUILD_PROFILE=release
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }},mode=max
 
