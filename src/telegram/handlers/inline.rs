@@ -12,8 +12,9 @@ use teloxide::{
         FileId, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
         InlineQueryResultArticle, InlineQueryResultCachedGif, InlineQueryResultCachedMpeg4Gif,
         InlineQueryResultCachedPhoto, InlineQueryResultCachedVideo, InputMessageContent,
-        InputMessageContentText, User, UserId,
+        InputMessageContentText, ParseMode, User, UserId,
     },
+    utils::markdown,
 };
 
 use crate::models::message::{ContentType, Message as StoredMessage};
@@ -90,9 +91,12 @@ fn to_inline_result(message: StoredMessage, user: Option<&User>) -> Option<Inlin
     );
 
     let keyboard =
-        InlineKeyboardMarkup::new([[InlineKeyboardButton::url("Go to the message", url)]]);
+        InlineKeyboardMarkup::new([[InlineKeyboardButton::url("Перейти к сообщению", url)]]);
 
-    let content = InputMessageContent::Text(InputMessageContentText::new(author));
+    let content = InputMessageContent::Text(
+        InputMessageContentText::new(markdown::bold(&markdown::escape(&author)))
+            .parse_mode(ParseMode::MarkdownV2),
+    );
 
     let file_id = message.file_id.map(FileId);
 

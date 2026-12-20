@@ -12,15 +12,17 @@ use tokio::sync::{
 
 use crate::embedding::model::Embedder;
 use crate::models::message::Message;
+use crate::storage::consents::{Consents, Permit};
 use crate::storage::vector_store::VectorStore;
 use crate::transcription::Transcriber;
 
 pub enum WorkerPayload {
-    Index(Box<Message>),
+    Index(Box<Message>, Option<Permit>),
     Remove { chat_id: i64, message_id: i32 },
 }
 
 pub struct BotState {
+    pub consents: Consents,
     pub sender: Sender<WorkerPayload>,
     pub vector_store: Arc<VectorStore>,
     pub embedder: Embedder,
@@ -32,7 +34,7 @@ pub struct BotState {
 pub struct SchedulerState {
     pub vector_store: Arc<VectorStore>,
     pub embedder: Embedder,
-    pub transcriber: Option<Transcriber>,
+    pub transcriber: Transcriber,
     pub bot: Bot,
     pub receiver: Receiver<WorkerPayload>,
 }

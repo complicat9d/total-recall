@@ -2,6 +2,8 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.4
     restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY}"
     volumes:
       - qdrant_storage:/qdrant/storage
   total-recall:
@@ -18,7 +20,6 @@ services:
     env_file:
       - .env
     environment:
-      - "ALLOW_LLM_TRANSCRIPTION=${ALLOW_LLM_TRANSCRIPTION:-false}"
       - "QDRANT_URL=http://qdrant:6334"
     volumes:
       - model_cache:/app/cache

@@ -26,8 +26,11 @@ pub struct VectorStore {
 }
 
 impl VectorStore {
-    pub async fn new(url: &str) -> Result<Self> {
-        let client = Qdrant::from_url(url).check_connection().build()?;
+    pub async fn new(url: &str, api_key: &str) -> Result<Self> {
+        let client = Qdrant::from_url(url)
+            .api_key(api_key)
+            .check_connection()
+            .build()?;
         if !client.collection_exists(COLLECTION).await? {
             let mut vectors = VectorsConfigBuilder::default();
             vectors.add_named_vector_params(
@@ -70,6 +73,10 @@ impl VectorStore {
             client.create_field_index(index.wait(true)).await?;
         }
         Ok(Self { client })
+    }
+
+    pub async fn load_consents(&self) -> Result<super::consents::Consents> {
+        super::consents::Consents::load(self.client.clone()).await
     }
 
     pub async fn index(&self, embedder: &Embedder, message: &Message) -> Result<()> {

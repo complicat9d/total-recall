@@ -21,9 +21,10 @@ pub struct LLMConfig {
 
 pub struct Config {
     pub qdrant_url: String,
+    pub qdrant_api_key: String,
     pub tl: TLConfig,
     pub hf: HFConfig,
-    pub llm: Option<LLMConfig>,
+    pub llm: LLMConfig,
 }
 
 fn required(key: &str) -> Result<String> {
@@ -33,28 +34,11 @@ fn required(key: &str) -> Result<String> {
         .with_context(|| format!("{key} not supplied"))
 }
 
-impl LLMConfig {
-    fn load(enabled: bool) -> Result<Option<Self>> {
-        if !enabled {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            api_key: required("LLM_API_KEY")?,
-            model: required("LLM_MODEL_NAME")?,
-            prompt: std::fs::read_to_string("data/prompt.md")
-                .context("Failed to load data/prompt.md")?,
-        }))
-    }
-}
-
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let enabled = var("ALLOW_LLM_TRANSCRIPTION")
-            .unwrap_or_else(|_| "false".into())
-            .parse::<bool>()
-            .context("Invalid ALLOW_LLM_TRANSCRIPTION")?;
         Ok(Self {
             qdrant_url: required("QDRANT_URL")?,
+            qdrant_api_key: required("QDRANT_API_KEY")?,
             tl: TLConfig {
                 token: required("TELOXIDE_TOKEN")?,
                 chat_id: required("TARGET_CHAT_ID")?
@@ -66,7 +50,12 @@ impl Config {
                 model_file: required("HF_MODEL_FILE")?,
                 cache_dir: required("HF_LOCAL_CACHE_DIR")?,
             },
-            llm: LLMConfig::load(enabled)?,
+            llm: LLMConfig {
+                api_key: required("LLM_API_KEY")?,
+                model: required("LLM_MODEL_NAME")?,
+                prompt: std::fs::read_to_string("data/prompt.md")
+                    .context("Failed to load data/prompt.md")?,
+            },
         })
     }
 }

@@ -28,7 +28,6 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         model = embedding::hf::MODEL,
-        transcription = config.llm.is_some(),
         "Starting Total Recall"
     );
 
@@ -38,12 +37,15 @@ async fn main() -> anyhow::Result<()> {
         hf.download_file(&config.hf.tokenizer_file),
     )?;
     let (sender, receiver) = tokio::sync::mpsc::channel::<WorkerPayload>(8);
-    let transcriber = config.llm.map(Transcriber::new).transpose()?;
-    let vector_store = Arc::new(VectorStore::new(&config.qdrant_url).await?);
+    let transcriber = Transcriber::new(config.llm)?;
+    let vector_store =
+        Arc::new(VectorStore::new(&config.qdrant_url, &config.qdrant_api_key).await?);
+    let consents = vector_store.load_consents().await?;
     let embedder = Embedder::new(&model_path, &tokenizer_path)?;
     let bot = teloxide::Bot::new(config.tl.token);
     let bot_state = Arc::new(BotState {
         sender,
+        consents,
         vector_store: vector_store.clone(),
         embedder: embedder.clone(),
         chat_id: config.tl.chat_id,

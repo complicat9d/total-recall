@@ -8,6 +8,7 @@ use tracing::{debug, error, info, instrument, trace, warn};
 use crate::{
     models::message::Message as StoredMessage,
     state::{SchedulerState, WorkerPayload},
+    storage::consents::Permit,
 };
 
 const MAX_MEDIA_BYTES: usize = 20 * 1024 * 1024;
@@ -37,10 +38,11 @@ async fn describe(
     bot: &Bot,
     transcriber: &crate::transcription::Transcriber,
     id: &str,
+    permit: &Permit,
 ) -> Result<crate::models::message::MediaDescription> {
     let buffer = download(bot, id).await.context("Media download failed")?;
     transcriber
-        .transcribe(&buffer)
+        .transcribe(&buffer, permit)
         .await
         .context("Transcription failed")
 }
@@ -49,13 +51,19 @@ async fn describe(
     message_id = message.message_id, kind = ?message.content_type,
     edited = message.updated_at.is_some()
 ))]
-async fn process(state: &SchedulerState, mut message: StoredMessage) -> Result<()> {
+async fn process(
+    state: &SchedulerState,
+    mut message: StoredMessage,
+    permit: Option<Permit>,
+) -> Result<()> {
     let started = Instant::now();
 
-    if let (Some(transcriber), Some(id)) = (&state.transcriber, &message.file_id) {
-        match describe(&state.bot, transcriber, id).await {
-            Ok(media) => message.media = Some(media),
-            Err(err) => warn!(error = ?err, "Media processing failed"),
+    if let (Some(id), Some(permit)) = (&message.file_id, permit) {
+        let work = describe(&state.bot, &state.transcriber, id, &permit);
+        match permit.until_revoked(work).await {
+            Some(Ok(media)) if permit.valid() => message.media = Some(media),
+            Some(Err(_)) => warn!("Media processing failed"),
+            _ => debug!("Media processing cancelled after revocation"),
         }
     }
     state.vector_store.index(&state.embedder, &message).await?;
@@ -70,7 +78,9 @@ pub async fn run(mut state: SchedulerState) {
     info!("Indexing worker started");
     while let Some(task) = state.receiver.recv().await {
         let (id, result) = match task {
-            WorkerPayload::Index(message) => (message.message_id, process(&state, *message).await),
+            WorkerPayload::Index(message, permit) => {
+                (message.message_id, process(&state, *message, permit).await)
+            }
             WorkerPayload::Remove {
                 chat_id,
                 message_id,

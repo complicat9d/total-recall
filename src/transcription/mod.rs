@@ -6,7 +6,7 @@ use anyhow::Result;
 use gemini_rust::{ClientError, Gemini};
 use serde_json::json;
 
-use crate::{config::LLMConfig, models::message::MediaDescription};
+use crate::{config::LLMConfig, models::message::MediaDescription, storage::consents::Permit};
 
 pub struct Transcriber {
     client: Gemini,
@@ -23,7 +23,7 @@ impl Transcriber {
         })
     }
 
-    pub async fn transcribe(&self, buffer: &[u8]) -> Result<MediaDescription> {
+    pub async fn transcribe(&self, buffer: &[u8], permit: &Permit) -> Result<MediaDescription> {
         let started = std::time::Instant::now();
         let content = mime::get_content(buffer).await?;
         let request = self
@@ -46,6 +46,7 @@ impl Transcriber {
         // execute consumes the builder. Reuse the prepared media on retries.
         let mut delays = [1000, 2000, 4000].into_iter();
         let response = loop {
+            anyhow::ensure!(permit.valid(), "Transcription consent revoked");
             let err = match request.clone().execute().await {
                 Ok(response) => break response,
                 Err(err) => err,

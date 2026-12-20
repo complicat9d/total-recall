@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
-use teloxide::{dispatching::UpdateHandler, dptree, prelude::*};
+use teloxide::{dispatching::UpdateHandler, dptree, prelude::*, utils::command::BotCommands};
 
-use crate::state::BotState;
 use super::handlers::{
-    command::{Command, handle_start},
+    command::{Command, handle_command},
     inline::handle_inline,
     message::handle_message,
 };
+use crate::state::BotState;
 
 fn schema() -> UpdateHandler<anyhow::Error> {
     dptree::entry()
@@ -15,7 +15,7 @@ fn schema() -> UpdateHandler<anyhow::Error> {
             Update::filter_message()
                 .chain(Message::filter_text())
                 .filter_command::<Command>()
-                .endpoint(handle_start),
+                .endpoint(handle_command),
         )
         .branch(Update::filter_message().endpoint(handle_message))
         .branch(Update::filter_edited_message().endpoint(handle_message))
@@ -32,6 +32,10 @@ pub async fn run(bot: Bot, state: Arc<BotState>) -> anyhow::Result<()> {
         inline_enabled = me.supports_inline_queries,
         "Telegram bot connected"
     );
+
+    if bot.set_my_commands(Command::bot_commands()).await.is_err() {
+        tracing::warn!("Could not update the Telegram command menu");
+    }
 
     Dispatcher::builder(bot, schema())
         .dependencies(dptree::deps![state])

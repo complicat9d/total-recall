@@ -59,7 +59,6 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ env.TAG }}
           build-args: |
-            ALLOW_LLM_TRANSCRIPTION=true
             CARGO_BUILD_JOBS=2
           cache-from: type=registry,ref=ghcr.io/owner/total-recall:buildcache
           cache-to: type=registry,ref=ghcr.io/owner/total-recall:buildcache,mode=max

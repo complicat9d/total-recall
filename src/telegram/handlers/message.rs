@@ -29,6 +29,8 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, me: Me) -> R
     if !in_scope(&message, state.chat_id) {
         return Ok(());
     }
+    let personal =
+        message.sender_chat.is_none() && message.from.as_ref().is_some_and(|user| !user.is_bot);
     let edited = message.edit_date().is_some();
     let remove = WorkerPayload::Remove {
         chat_id: message.chat.id.0,
@@ -122,6 +124,11 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, me: Me) -> R
         }
     };
 
+    let permit = if personal && file_id.is_some() {
+        state.consents.permit(user_id).await
+    } else {
+        None
+    };
     let stored_message = StoredMessage {
         chat_id: message.chat.id.0,
         message_id: message.id.0,
@@ -140,7 +147,7 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, me: Me) -> R
     let started = std::time::Instant::now();
     state
         .sender
-        .send(WorkerPayload::Index(Box::new(stored_message)))
+        .send(WorkerPayload::Index(Box::new(stored_message), permit))
         .await?;
     tracing::debug!(message_id = message.id.0, kind = ?content_type, edited,
         remaining_slots = state.sender.capacity(), wait_ms = started.elapsed().as_millis() as u64,
