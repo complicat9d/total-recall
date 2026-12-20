@@ -23,7 +23,7 @@ services:
       - "QDRANT_URL=http://qdrant:6334"
     volumes:
       - model_cache:/app/cache
-
+      - ./data/prompt.md:/app/data/prompt.md:ro
 volumes:
   qdrant_storage:
   model_cache:
