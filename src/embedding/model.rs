@@ -36,12 +36,12 @@ impl Embedder {
         tokenizer
             .with_truncation(Some(TruncationParams {
                 max_length: MAX_TOKENS,
+                stride: 32,
                 ..Default::default()
             }))
             .map_err(anyhow::Error::from_boxed)?;
         tracing::info!(
             max_tokens = MAX_TOKENS,
-            dimensions = DIM,
             intra_threads = 2,
             "Embedding session ready"
         );
@@ -51,6 +51,10 @@ impl Embedder {
     }
 
     pub async fn embed(&self, text: &str) -> Result<Vec<f32>> {
+        Ok(self.encode_chunks(text, 1).await?.remove(0))
+    }
+
+    pub async fn encode_chunks(&self, text: &str, limit: usize) -> Result<Vec<Vec<f32>>> {
         let started = std::time::Instant::now();
         let mut model = self.inner.clone().lock_owned().await;
         let lock_wait_us = started.elapsed().as_micros() as u64;
@@ -58,8 +62,15 @@ impl Embedder {
         let text = text.to_owned();
 
         let embedding = spawn_blocking(move || {
-            let (ids, mask) = model.tokenize(&text)?;
-            model.encode(ids, mask)
+            let encoding = model
+                .tokenizer
+                .encode(text, true)
+                .map_err(anyhow::Error::from_boxed)?;
+            std::iter::once(&encoding)
+                .chain(encoding.get_overflowing())
+                .take(limit)
+                .map(|part| model.encode(part))
+                .collect::<Result<Vec<_>>>()
         })
         .await??;
         tracing::trace!(
@@ -72,25 +83,14 @@ impl Embedder {
 }
 
 impl Model {
-    fn tokenize(&self, text: &str) -> Result<(Vec<i64>, Vec<i64>)> {
-        let encoding = self
-            .tokenizer
-            .encode(text, true)
-            .map_err(anyhow::Error::from_boxed)?;
-
-        let ids = encoding.get_ids().iter().copied().map(i64::from).collect();
-
-        let mask = encoding
+    fn encode(&mut self, encoding: &tokenizers::Encoding) -> Result<Vec<f32>> {
+        let ids: Vec<i64> = encoding.get_ids().iter().copied().map(i64::from).collect();
+        let mask: Vec<i64> = encoding
             .get_attention_mask()
             .iter()
             .copied()
             .map(i64::from)
             .collect();
-
-        Ok((ids, mask))
-    }
-
-    fn encode(&mut self, ids: Vec<i64>, mask: Vec<i64>) -> Result<Vec<f32>> {
         let tokens = ids.len();
         let input_shape = [1, tokens];
 
@@ -99,15 +99,8 @@ impl Model {
             "attention_mask" => Tensor::from_array((input_shape, mask))?,
         })?;
 
-        let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
-
-        anyhow::ensure!(
-            shape[..] == [1, DIM as i64]
-                || (tokens > 0 && shape[..] == [1, tokens as i64, DIM as i64]),
-            "Unexpected embedding shape: {shape:?}"
-        );
-
-        // Granite multilingual r2 uses CLS pooling. A pooled output already has one row.
+        let (_, data) = outputs[0].try_extract_tensor::<f32>()?;
+        // Granite 97M uses the first token (CLS).
         Ok(data[..DIM].to_vec())
     }
 }

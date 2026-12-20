@@ -17,9 +17,8 @@ use teloxide::{
 };
 
 use crate::models::message::{ContentType, Message as StoredMessage};
+use crate::search::Search;
 use crate::state::BotState;
-
-const PAGE_SIZE: u64 = 50;
 
 async fn fetch_profiles(bot: &Bot, state: &BotState, hits: &[StoredMessage]) {
     let missing: HashSet<_> = hits
@@ -82,13 +81,7 @@ fn to_inline_result(message: StoredMessage, user: Option<&User>) -> Option<Inlin
 
     let title = format!("{author} · {content_type}");
 
-    let preview: String = message
-        .text
-        .as_deref()
-        .unwrap_or_default()
-        .chars()
-        .take(150)
-        .collect();
+    let preview: String = message.passages().join(" · ").chars().take(150).collect();
 
     let description = format!(
         "{}\n{}",
@@ -144,14 +137,14 @@ pub async fn handle_inline(bot: Bot, q: InlineQuery, state: Arc<BotState>) -> Re
     let started = Instant::now();
     let query = q.query.trim();
 
-    if query.is_empty() {
+    let Some(search) = Search::parse(query) else {
         bot.answer_inline_query(q.id, Vec::new())
             .cache_time(0)
             .is_personal(true)
             .await?;
 
         return Ok(());
-    }
+    };
 
     let authorized = match bot.get_chat_member(ChatId(state.chat_id), q.from.id).await {
         Ok(member) => member.is_present(),
@@ -170,21 +163,10 @@ pub async fn handle_inline(bot: Bot, q: InlineQuery, state: Arc<BotState>) -> Re
         return Ok(());
     }
 
-    let offset = q.offset.parse::<u64>().unwrap_or_default();
-
-    let embedding = state.embedder.embed(query).await?;
-
-    let mut hits = state
+    let (hits, next_offset) = state
         .vector_store
-        .search(embedding, state.chat_id, PAGE_SIZE + 1, offset)
+        .search(&search, state.chat_id, &state.embedder, &q.offset)
         .await?;
-
-    let next_offset = if hits.len() > PAGE_SIZE as usize {
-        hits.pop();
-        offset.saturating_add(PAGE_SIZE).to_string()
-    } else {
-        String::new()
-    };
 
     fetch_profiles(&bot, &state, &hits).await;
 
@@ -205,7 +187,7 @@ pub async fn handle_inline(bot: Bot, q: InlineQuery, state: Arc<BotState>) -> Re
 
     tracing::debug!(
         query_bytes = query.len(),
-        offset,
+        filters_only = search.text.is_empty(),
         count,
         elapsed_ms = started.elapsed().as_millis() as u64,
         "Answered inline query"

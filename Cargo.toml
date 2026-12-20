@@ -9,6 +9,7 @@ base64 = "0.23.1"
 chrono = { version = "0.4.46", features = ["serde"] }
 dotenvy = "0.15.7"
 dptree = "0.5.1"
+fastrand = "2.5.0"
 futures = "0.3.34"
 gemini-rust = "3.0.0"
 hf-hub = "1.0.0"

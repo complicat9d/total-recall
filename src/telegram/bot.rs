@@ -3,7 +3,6 @@ use std::sync::Arc;
 use teloxide::{dispatching::UpdateHandler, dptree, prelude::*};
 
 use crate::state::BotState;
-
 use super::handlers::{
     command::{Command, handle_start},
     inline::handle_inline,

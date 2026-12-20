@@ -1,87 +1,95 @@
-use anyhow::{Context, Result};
+use super::base::{DENSE, VectorStoreModel};
+use crate::{
+    embedding::model::{DIM, Embedder},
+    models::message::Message,
+    search::Search,
+};
+use anyhow::Result;
 use qdrant_client::{
     Payload, Qdrant,
     qdrant::{
         Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
-        Distance, FieldType, Filter, PointStruct, PointsIdsList, QueryPointsBuilder,
-        UpsertPointsBuilder, VectorParamsBuilder,
+        Direction, Distance, FieldType, Filter, Fusion, MultiVectorComparator,
+        MultiVectorConfigBuilder, OrderByBuilder, PayloadExcludeSelector, PointsIdsList,
+        PrefetchQueryBuilder, Query, QueryPointsBuilder, Range, TextIndexParamsBuilder,
+        TextQueryBuilder, TokenizerType, UpsertPointsBuilder, VectorParamsBuilder,
+        VectorsConfigBuilder,
     },
 };
 
-use crate::config::VSConfig;
-use crate::embedding::model::DIM;
-use crate::models::message::Message;
+const COLLECTION: &str = "messages";
+const TEXT: &str = "search_text";
+const PAGE: usize = 50;
 
 pub struct VectorStore {
     client: Qdrant,
-    collection: String,
 }
 
 impl VectorStore {
-    pub async fn from_config(config: &VSConfig) -> Result<Self> {
-        let store = Self {
-            client: Qdrant::from_url(&config.url).check_connection().build()?,
-            collection: config.collection.clone(),
-        };
-
-        store.init_collection().await?;
-        store.init_indexes().await?;
-
-        Ok(store)
-    }
-
-    async fn init_collection(&self) -> Result<()> {
-        if !self.client.collection_exists(&self.collection).await? {
-            self.client
-                .create_collection(
-                    CreateCollectionBuilder::new(&self.collection)
-                        .vectors_config(VectorParamsBuilder::new(DIM as u64, Distance::Cosine)),
-                )
+    pub async fn new(url: &str) -> Result<Self> {
+        let client = Qdrant::from_url(url).check_connection().build()?;
+        if !client.collection_exists(COLLECTION).await? {
+            let mut vectors = VectorsConfigBuilder::default();
+            vectors.add_named_vector_params(
+                DENSE,
+                VectorParamsBuilder::new(DIM as u64, Distance::Cosine).multivector_config(
+                    MultiVectorConfigBuilder::new(MultiVectorComparator::MaxSim),
+                ),
+            );
+            client
+                .create_collection(CreateCollectionBuilder::new(COLLECTION).vectors_config(vectors))
                 .await?;
-            tracing::info!("Created Qdrant collection");
         }
 
-        Ok(())
-    }
-
-    async fn init_indexes(&self) -> Result<()> {
-        let info = self.client.collection_info(&self.collection).await?;
-
-        let schema = info
+        let schema = client
+            .collection_info(COLLECTION)
+            .await?
             .result
-            .context(format!("Collection {} is missing", self.collection))?
+            .unwrap_or_default()
             .payload_schema;
-
-        if !schema.contains_key("chat_id") {
-            self.client
-                .create_field_index(
-                    CreateFieldIndexCollectionBuilder::new(
-                        &self.collection,
-                        "chat_id",
-                        FieldType::Integer,
-                    )
-                    .wait(true),
-                )
-                .await?;
-            tracing::info!("Created chat_id index");
+        for (field, kind) in [
+            ("chat_id", FieldType::Integer),
+            ("message_id", FieldType::Integer),
+            ("username", FieldType::Keyword),
+            ("content_type", FieldType::Keyword),
+            (TEXT, FieldType::Text),
+        ] {
+            if schema.contains_key(field) {
+                continue;
+            }
+            let mut index = CreateFieldIndexCollectionBuilder::new(COLLECTION, field, kind);
+            if field == TEXT {
+                index = index.field_index_params(
+                    TextIndexParamsBuilder::new(TokenizerType::Word)
+                        .lowercase(true)
+                        .min_token_len(1)
+                        .bm25_scoring()
+                        .build(),
+                );
+            }
+            client.create_field_index(index.wait(true)).await?;
         }
-
-        Ok(())
+        Ok(Self { client })
     }
 
-    pub async fn upsert(&self, point: PointStruct) -> Result<()> {
+    pub async fn index(&self, embedder: &Embedder, message: &Message) -> Result<()> {
+        let passages = message.passages();
+        let mut vectors = Vec::new();
+        for passage in &passages {
+            vectors.extend(embedder.encode_chunks(passage, 4).await?);
+        }
+        let point = message.to_point(vectors, passages.join("\n"))?;
         self.client
-            .upsert_points(UpsertPointsBuilder::new(&self.collection, vec![point]).wait(true))
+            .upsert_points(UpsertPointsBuilder::new(COLLECTION, vec![point]).wait(true))
             .await?;
         Ok(())
     }
 
-    // Only for edits without a replacement vector. Ordinary edits use upsert alone.
     pub async fn remove(&self, chat_id: i64, message_id: i32) -> Result<()> {
         let id = super::message::point_id(chat_id, message_id);
         self.client
             .delete_points(
-                DeletePointsBuilder::new(&self.collection)
+                DeletePointsBuilder::new(COLLECTION)
                     .points(PointsIdsList {
                         ids: vec![id.to_string().into()],
                     })
@@ -93,32 +101,81 @@ impl VectorStore {
 
     pub async fn search(
         &self,
-        embedding: Vec<f32>,
+        q: &Search,
         chat_id: i64,
-        limit: u64,
-        offset: u64,
-    ) -> Result<Vec<Message>> {
-        let started = std::time::Instant::now();
-        let request = QueryPointsBuilder::new(&self.collection)
-            .query(embedding)
-            .filter(Filter::must([Condition::matches("chat_id", chat_id)]))
-            .limit(limit)
-            .offset(offset)
-            .with_payload(true)
+        embedder: &Embedder,
+        cursor: &str,
+    ) -> Result<(Vec<Message>, String)> {
+        let mut must = vec![Condition::matches("chat_id", chat_id)];
+        if let Some(name) = &q.username {
+            must.push(Condition::matches("username", name.clone()));
+        }
+        if let Some(kind) = &q.content_type {
+            let types = match kind.as_str() {
+                "gif" => vec!["gif".to_owned(), "mpeg4_gif".to_owned()],
+                _ => vec![kind.clone()],
+            };
+            must.push(Condition::matches("content_type", types));
+        }
+
+        let request = QueryPointsBuilder::new(COLLECTION)
+            .limit(PAGE as u64 + 1)
+            .with_payload(PayloadExcludeSelector::from(vec![TEXT.to_string()]))
             .with_vectors(false);
 
-        let response = self.client.query(request).await?;
-        tracing::debug!(
-            offset,
-            count = response.result.len(),
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            "Qdrant search completed"
-        );
+        let offset = cursor.parse::<u32>().unwrap_or_default() as u64;
+        let request = if q.text.is_empty() {
+            if offset > 0 {
+                must.push(Condition::range(
+                    "message_id",
+                    Range {
+                        lt: Some(offset as f64),
+                        ..Default::default()
+                    },
+                ));
+            }
+            request
+                .filter(Filter::must(must))
+                .query(Query::new_order_by(
+                    OrderByBuilder::new("message_id").direction(Direction::Desc as i32),
+                ))
+        } else {
+            let embedding = embedder.embed(&q.text).await?;
+            let filter = Filter::must(must);
+            let prefetch = || {
+                PrefetchQueryBuilder::default()
+                    .filter(filter.clone())
+                    .limit((offset + PAGE as u64 + 1).max(200))
+            };
+            request
+                .add_prefetch(prefetch().using(DENSE).query(vec![embedding]))
+                .add_prefetch(
+                    prefetch()
+                        .using(TEXT)
+                        .query(Query::new_text(TextQueryBuilder::new(&q.text))),
+                )
+                .query(Query::new_fusion(Fusion::Rrf))
+                .offset(offset)
+        };
 
-        response
+        let mut hits = self
+            .client
+            .query(request)
+            .await?
             .result
             .into_iter()
-            .map(|point| Ok(Payload::from(point.payload).deserialize::<Message>()?))
-            .collect()
+            .map(|p| Payload::from(p.payload).deserialize::<Message>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let next = if hits.len() <= PAGE {
+            String::new()
+        } else {
+            hits.truncate(PAGE);
+            if q.text.is_empty() {
+                hits[PAGE - 1].message_id.to_string()
+            } else {
+                (offset + PAGE as u64).to_string()
+            }
+        };
+        Ok((hits, next))
     }
 }

@@ -3988,6 +3988,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "dptree",
+ "fastrand",
  "futures",
  "gemini-rust",
  "hf-hub",

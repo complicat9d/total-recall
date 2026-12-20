@@ -3,6 +3,8 @@ use hf_hub::{HFClient, HFRepository, RepoTypeModel};
 
 use crate::config::HFConfig;
 
+pub const MODEL: &str = "granite-embedding-97m-multilingual-r2";
+
 pub struct HFModelRepo {
     hf_client: HFRepository<RepoTypeModel>,
 }
@@ -14,7 +16,7 @@ impl HFModelRepo {
                 .cache_dir(&config.cache_dir)
                 .build()
                 .context("Failed to build client for HF")?
-                .model(&config.owner, &config.model),
+                .model("ibm-granite", MODEL),
         })
     }
 

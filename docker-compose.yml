@@ -1,9 +1,12 @@
 services:
   qdrant:
-    image: qdrant/qdrant:v1.20.0
+    image: qdrant/qdrant:v1.20.4
     restart: unless-stopped
     volumes:
       - qdrant_storage:/qdrant/storage
+    ports:
+      - "6333:6333"
+      - "6334:6334"
   total-recall:
     depends_on:
       - qdrant

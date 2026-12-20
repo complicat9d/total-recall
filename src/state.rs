@@ -1,5 +1,6 @@
-use moka::future::Cache;
 use std::sync::Arc;
+
+use moka::future::Cache;
 use teloxide::{
     Bot,
     types::{User, UserId},
@@ -15,7 +16,7 @@ use crate::storage::vector_store::VectorStore;
 use crate::transcription::Transcriber;
 
 pub enum WorkerPayload {
-    Index(Message),
+    Index(Box<Message>),
     Remove { chat_id: i64, message_id: i32 },
 }
 

@@ -1,10 +1,6 @@
-use anyhow::{Context, Result};
 use std::env::var;
 
-pub struct VSConfig {
-    pub url: String,
-    pub collection: String,
-}
+use anyhow::{Context, Result};
 
 pub struct TLConfig {
     pub token: String,
@@ -13,8 +9,6 @@ pub struct TLConfig {
 
 pub struct HFConfig {
     pub cache_dir: String,
-    pub owner: String,
-    pub model: String,
     pub model_file: String,
     pub tokenizer_file: String,
 }
@@ -26,7 +20,7 @@ pub struct LLMConfig {
 }
 
 pub struct Config {
-    pub qdrant: VSConfig,
+    pub qdrant_url: String,
     pub tl: TLConfig,
     pub hf: HFConfig,
     pub llm: Option<LLMConfig>,
@@ -60,10 +54,7 @@ impl Config {
             .parse::<bool>()
             .context("Invalid ALLOW_LLM_TRANSCRIPTION")?;
         Ok(Self {
-            qdrant: VSConfig {
-                url: required("QDRANT_URL")?,
-                collection: required("QDRANT_COLLECTION")?,
-            },
+            qdrant_url: required("QDRANT_URL")?,
             tl: TLConfig {
                 token: required("TELOXIDE_TOKEN")?,
                 chat_id: required("TARGET_CHAT_ID")?
@@ -71,8 +62,6 @@ impl Config {
                     .context("Invalid TARGET_CHAT_ID")?,
             },
             hf: HFConfig {
-                owner: required("HF_MODEL_OWNER")?,
-                model: required("HF_MODEL_NAME")?,
                 tokenizer_file: required("HF_TOKENIZER_FILE")?,
                 model_file: required("HF_MODEL_FILE")?,
                 cache_dir: required("HF_LOCAL_CACHE_DIR")?,

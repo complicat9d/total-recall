@@ -5,7 +5,14 @@ use tokio::{io::AsyncWriteExt, process::Command};
 pub async fn run(buffer: &[u8], args: &[&str]) -> Result<Vec<u8>> {
     let started = std::time::Instant::now();
     let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-i", "pipe:0"])
+        .args([
+            "-v",
+            "error",
+            "-read_ahead_limit",
+            "-1",
+            "-i",
+            "cache:pipe:0",
+        ])
         .args(args)
         .arg("pipe:1")
         .stdin(Stdio::piped())
@@ -26,10 +33,10 @@ pub async fn run(buffer: &[u8], args: &[&str]) -> Result<Vec<u8>> {
         bail!("FFmpeg failed: {}", String::from_utf8_lossy(&output.stderr));
     }
 
-    if let Err(err) = written {
-        if err.kind() != std::io::ErrorKind::BrokenPipe {
-            return Err(err.into());
-        }
+    if let Err(err) = written
+        && err.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(err.into());
     }
 
     tracing::trace!(

@@ -53,39 +53,49 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, me: Me) -> R
     };
 
     let user_id = user.id.0;
+    let username = user.username.as_deref().map(str::to_ascii_lowercase);
     state.profiles.insert(user.id, user).await;
 
-    let (content_type, file_id, text) = match common.media_kind {
-        MediaKind::Text(content) => (ContentType::Text, None, Some(content.text)),
+    let (content_type, file_id, text, file_name) = match common.media_kind {
+        MediaKind::Text(content) => (ContentType::Text, None, Some(content.text), None),
 
         MediaKind::Photo(mut content) => {
             let photo = content.photo.pop().context("Photo has no file sizes")?;
 
-            (ContentType::Photo, Some(photo.file.id), content.caption)
+            (
+                ContentType::Photo,
+                Some(photo.file.id),
+                content.caption,
+                None,
+            )
         }
 
         MediaKind::Video(content) => (
             ContentType::Video,
             Some(content.video.file.id),
-            content.caption.or(content.video.file_name),
+            content.caption,
+            content.video.file_name,
         ),
 
         MediaKind::VideoNote(content) => (
             ContentType::VideoNote,
             Some(content.video_note.file.id),
             None,
+            None,
         ),
 
         MediaKind::Audio(content) => (
             ContentType::Audio,
             Some(content.audio.file.id),
-            content.caption.or(content.audio.file_name),
+            content.caption,
+            content.audio.file_name,
         ),
 
         MediaKind::Document(content) => (
             ContentType::Document,
             Some(content.document.file.id),
-            content.caption.or(content.document.file_name),
+            content.caption,
+            content.document.file_name,
         ),
 
         MediaKind::Animation(content) => {
@@ -99,7 +109,8 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, me: Me) -> R
             (
                 content_type,
                 Some(animation.file.id),
-                content.caption.or(animation.file_name),
+                content.caption,
+                animation.file_name,
             )
         }
 
@@ -115,6 +126,9 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, me: Me) -> R
         chat_id: message.chat.id.0,
         message_id: message.id.0,
         user_id,
+        username,
+        media: None,
+        file_name,
         content_type,
         text,
         file_id: file_id.map(|id| id.0),
@@ -126,7 +140,7 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, me: Me) -> R
     let started = std::time::Instant::now();
     state
         .sender
-        .send(WorkerPayload::Index(stored_message))
+        .send(WorkerPayload::Index(Box::new(stored_message)))
         .await?;
     tracing::debug!(message_id = message.id.0, kind = ?content_type, edited,
         remaining_slots = state.sender.capacity(), wait_ms = started.elapsed().as_millis() as u64,
