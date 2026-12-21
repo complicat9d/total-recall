@@ -11,18 +11,18 @@ use serde::{
     },
 };
 
-use crate::ffmpeg::{compress_audio, compress_video};
+use super::ffmpeg::{compress_audio, compress_video};
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub enum MediaMimeType {
+enum MediaMimeType {
     Image(ImageMimeType),
     Audio(AudioMimeType),
     Video(VideoMimeType),
     Document(DocumentMimeType),
 }
 
-pub fn get_mime_type<T: DeserializeOwned>(buffer: &[u8]) -> Result<T> {
+fn get_mime_type<T: DeserializeOwned>(buffer: &[u8]) -> Result<T> {
     let mut mime = infer::get(buffer).context("Unknown MIME type")?.mime_type();
 
     mime = match mime {
@@ -36,7 +36,7 @@ pub fn get_mime_type<T: DeserializeOwned>(buffer: &[u8]) -> Result<T> {
     Ok(T::deserialize(StrDeserializer::<Error>::new(mime))?)
 }
 
-pub async fn get_content(buffer: &[u8]) -> Result<InteractionContent> {
+pub(super) async fn get_content(buffer: &[u8]) -> Result<InteractionContent> {
     let mime_type = get_mime_type::<MediaMimeType>(buffer)?;
 
     match &mime_type {

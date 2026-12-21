@@ -6,7 +6,7 @@ use teloxide::{
     utils::{command::BotCommands, markdown},
 };
 
-use crate::state::BotState;
+use crate::telegram::BotState;
 
 const REPO: &str = "https://github.com/complicat9d/total-recall";
 

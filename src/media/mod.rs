@@ -1,3 +1,4 @@
+mod ffmpeg;
 mod mime;
 
 use std::time::{Duration, Instant};
@@ -6,7 +7,7 @@ use anyhow::{Result, anyhow, ensure};
 use gemini_rust::{ClientError, Gemini, InteractionStatus};
 use serde_json::{Value, json};
 
-use crate::{config::LLMConfig, models::message::MediaDescription, storage::consents::Permit};
+use crate::{config::LLMConfig, models::message::MediaDescription, storage::Permit};
 
 const RETRY_DELAYS_SECS: [u64; 4] = [2, 4, 8, 16];
 
@@ -52,7 +53,9 @@ fn response_schema() -> Value {
 
 fn parse_description(text: &str) -> Result<MediaDescription> {
     let value: Value = serde_json::from_str(text).map_err(|_| anyhow!("invalid JSON"))?;
-    let fields = value.as_object().ok_or_else(|| anyhow!("expected object"))?;
+    let fields = value
+        .as_object()
+        .ok_or_else(|| anyhow!("expected object"))?;
     let required = ["summary", "speech", "visible_text", "details", "entities"];
     ensure!(
         fields.len() == required.len() && required.iter().all(|key| fields.contains_key(*key)),

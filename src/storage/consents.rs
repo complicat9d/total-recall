@@ -3,22 +3,12 @@ use std::collections::HashMap;
 use anyhow::{Result, ensure};
 use qdrant_client::{
     Payload, Qdrant,
-    qdrant::{
-        CreateCollectionBuilder, NamedVectors, PointStruct, ScrollPointsBuilder, UpdateStatus,
-        UpsertPointsBuilder,
-    },
+    qdrant::{NamedVectors, PointStruct, ScrollPointsBuilder, UpdateStatus, UpsertPointsBuilder},
 };
-use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
 
-const COLLECTION: &str = "consents";
-const PAGE: u32 = 1024;
-
-#[derive(Deserialize, Serialize)]
-struct Consent {
-    user_id: u64,
-    consent_given: bool,
-}
+use super::{CONSENTS, PAGE};
+use crate::models::consent::Consent;
 
 impl Consent {
     fn point(&self) -> Result<PointStruct> {
@@ -54,17 +44,12 @@ pub struct Consents {
 }
 
 impl Consents {
-    pub async fn load(client: Qdrant) -> Result<Self> {
-        if !client.collection_exists(COLLECTION).await? {
-            client
-                .create_collection(CreateCollectionBuilder::new(COLLECTION))
-                .await?;
-        }
+    pub(super) async fn load(client: Qdrant) -> Result<Self> {
         let mut users = HashMap::new();
         let mut offset = None;
         loop {
-            let mut request = ScrollPointsBuilder::new(COLLECTION)
-                .limit(PAGE)
+            let mut request = ScrollPointsBuilder::new(CONSENTS)
+                .limit(PAGE as u32)
                 .with_payload(true)
                 .with_vectors(false);
             if let Some(id) = offset {
@@ -111,12 +96,13 @@ impl Consents {
         let status = users
             .entry(user_id)
             .or_insert_with(|| watch::channel(false).0);
+        // Revoke locally before the write, but only grant after confirmation.
         if !consent_given && *status.borrow() {
             status.send_replace(false);
         }
         let response = self
             .client
-            .upsert_points(UpsertPointsBuilder::new(COLLECTION, vec![point]).wait(true))
+            .upsert_points(UpsertPointsBuilder::new(CONSENTS, vec![point]).wait(true))
             .await?;
         ensure!(
             response

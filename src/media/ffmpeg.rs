@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use std::process::Stdio;
 use tokio::{io::AsyncWriteExt, process::Command};
 
-pub async fn run(buffer: &[u8], args: &[&str]) -> Result<Vec<u8>> {
+async fn run(buffer: &[u8], args: &[&str]) -> Result<Vec<u8>> {
     let started = std::time::Instant::now();
     let mut child = Command::new("ffmpeg")
         .args([
@@ -48,7 +48,7 @@ pub async fn run(buffer: &[u8], args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-pub async fn compress_audio(buffer: &[u8], duration: u32, bitrate: u32) -> Result<Vec<u8>> {
+pub(super) async fn compress_audio(buffer: &[u8], duration: u32, bitrate: u32) -> Result<Vec<u8>> {
     run(
         buffer,
         &[
@@ -70,7 +70,7 @@ pub async fn compress_audio(buffer: &[u8], duration: u32, bitrate: u32) -> Resul
     .await
 }
 
-pub async fn compress_video(
+pub(super) async fn compress_video(
     buffer: &[u8],
     duration: u32,
     fps: u32,

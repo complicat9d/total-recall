@@ -1,11 +1,11 @@
 #[derive(Default)]
-pub struct Search {
+pub struct SearchQuery {
     pub text: String,
     pub username: Option<String>,
     pub content_type: Option<String>,
 }
 
-impl Search {
+impl SearchQuery {
     pub fn parse(input: &str) -> Option<Self> {
         let mut query = Self::default();
         for word in input.split_whitespace() {

@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use teloxide::{dispatching::UpdateHandler, dptree, prelude::*, utils::command::BotCommands};
 
+use super::BotState;
 use super::handlers::{
     command::{Command, handle_command},
     inline::handle_inline,
     message::handle_message,
 };
-use crate::state::BotState;
 
 fn schema() -> UpdateHandler<anyhow::Error> {
     dptree::entry()
@@ -22,7 +22,7 @@ fn schema() -> UpdateHandler<anyhow::Error> {
         .branch(Update::filter_inline_query().endpoint(handle_inline))
 }
 
-pub async fn run(bot: Bot, state: Arc<BotState>) -> anyhow::Result<()> {
+pub async fn run(bot: Bot, state: BotState) -> anyhow::Result<()> {
     let me = bot
         .get_me()
         .await
@@ -38,7 +38,7 @@ pub async fn run(bot: Bot, state: Arc<BotState>) -> anyhow::Result<()> {
     }
 
     Dispatcher::builder(bot, schema())
-        .dependencies(dptree::deps![state])
+        .dependencies(dptree::deps![Arc::new(state)])
         .default_handler(|_| async {})
         .error_handler(Arc::new(|err: anyhow::Error| async move {
             let category = if err.is::<teloxide::RequestError>() {
