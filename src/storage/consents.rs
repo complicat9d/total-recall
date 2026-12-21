@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
 
 const COLLECTION: &str = "consents";
-const PAGE: u32 = 256;
+const PAGE: u32 = 1024;
 
 #[derive(Deserialize, Serialize)]
 struct Consent {
