@@ -37,7 +37,8 @@ fn get_mime_type<T: DeserializeOwned>(buffer: &[u8]) -> Result<T> {
 }
 
 pub(super) async fn get_content(buffer: &[u8]) -> Result<InteractionContent> {
-    let mime_type = get_mime_type::<MediaMimeType>(buffer)?;
+    let mime_type =
+        get_mime_type::<MediaMimeType>(buffer).context("Unknown or unsupported media type")?;
 
     match &mime_type {
         MediaMimeType::Audio(kind) => tracing::trace!(?kind, "Preparing audio"),
@@ -46,7 +47,9 @@ pub(super) async fn get_content(buffer: &[u8]) -> Result<InteractionContent> {
     }
     Ok(match mime_type {
         MediaMimeType::Image(ImageMimeType::Gif) | MediaMimeType::Video(_) => {
-            let compressed = compress_video(buffer, 120, 3, 640, 28).await?;
+            let compressed = compress_video(buffer, 120, 3, 640, 28)
+                .await
+                .context("FFmpeg video encoding failed")?;
 
             InteractionContent::Video {
                 data: Some(STANDARD.encode(compressed)),
@@ -57,7 +60,9 @@ pub(super) async fn get_content(buffer: &[u8]) -> Result<InteractionContent> {
         }
 
         MediaMimeType::Audio(_) => {
-            let compressed = compress_audio(buffer, 120, 48).await?;
+            let compressed = compress_audio(buffer, 120, 48)
+                .await
+                .context("FFmpeg audio encoding failed")?;
 
             InteractionContent::audio(STANDARD.encode(compressed), AudioMimeType::Mpeg)
         }

@@ -135,6 +135,8 @@ pub async fn handle_message(message: Message, state: Arc<BotState>, me: Me) -> R
         user_id,
         username,
         media: None,
+        has_error: false,
+        error: None,
         file_name,
         content_type,
         text,

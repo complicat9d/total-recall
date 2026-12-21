@@ -21,6 +21,10 @@ pub struct Message {
     pub user_id: u64,
     pub username: Option<String>,
     pub media: Option<MediaDescription>,
+    #[serde(default)]
+    pub has_error: bool,
+    #[serde(default)]
+    pub error: Option<String>,
     pub file_name: Option<String>,
     pub content_type: ContentType,
     pub text: Option<String>,
@@ -42,6 +46,17 @@ pub struct MediaDescription {
 
 impl Message {
     pub fn passages(&self) -> Vec<String> {
+        let mut out = self.semantic_passages();
+        if let Some(name) = self.file_name.as_deref() {
+            let name = name.trim();
+            if !name.is_empty() && !out.iter().any(|s| s == name) {
+                out.push(name.to_owned());
+            }
+        }
+        out
+    }
+
+    pub fn semantic_passages(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut add = |value: &str| {
             let value = value.trim();
@@ -60,9 +75,6 @@ impl Message {
                 add(field);
             }
             add(&m.entities.join(" "));
-        }
-        if let Some(name) = &self.file_name {
-            add(name);
         }
         out
     }

@@ -129,7 +129,7 @@ impl Transcriber {
             ensure!(permit.valid(), "Transcription consent revoked");
             let attempt = RETRY_DELAYS_SECS.len() + 1 - delays.len();
             let sent = Instant::now();
-            let (reason, err) = match request.clone().execute().await {
+            let reason = match request.clone().execute().await {
                 Ok(response) => {
                     ensure!(permit.valid(), "Transcription consent revoked");
                     let usage = response.usage.as_ref();
@@ -168,27 +168,31 @@ impl Transcriber {
                         anyhow!("incomplete response")
                     };
 
-                    (error.to_string(), error)
+                    error.to_string()
                 }
-                Err(err) => {
-                    let reason = match &err {
-                        ClientError::BadResponse {
-                            code: code @ (408 | 429 | 500 | 502..=504),
-                            ..
-                        } => format!("HTTP {code}"),
-                        ClientError::PerformRequestNew { source }
-                            if source.is_request() || source.is_timeout() =>
-                        {
-                            "transport".to_owned()
-                        }
-                        _ => return Err(err.into()),
-                    };
-                    (reason, err.into())
-                }
+                Err(err) => match err {
+                    ClientError::BadResponse {
+                        code: code @ (408 | 429 | 500 | 502..=504),
+                        ..
+                    } => format!("HTTP {code}"),
+                    ClientError::BadResponse { code, .. } => {
+                        return Err(anyhow!("Gemini HTTP {code}"));
+                    }
+                    ClientError::PerformRequestNew { source } if source.is_timeout() => {
+                        "request timeout".to_owned()
+                    }
+                    ClientError::PerformRequestNew { .. } | ClientError::PerformRequest { .. } => {
+                        "transport failure".to_owned()
+                    }
+                    ClientError::Deserialize { .. } | ClientError::DecodeResponse { .. } => {
+                        "invalid API response".to_owned()
+                    }
+                    _ => return Err(anyhow!("Gemini request failed")),
+                },
             };
             let Some(base_secs) = delays.next() else {
                 tracing::warn!(attempt, %reason, "Gemini retries exhausted");
-                return Err(err);
+                return Err(anyhow!("Gemini failed after {attempt} attempts: {reason}"));
             };
             let delay_ms = retry_delay_ms(base_secs);
             tracing::warn!(attempt, %reason, delay_ms, "Retrying Gemini request");

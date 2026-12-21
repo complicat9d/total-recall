@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ort::{session::Session, value::Tensor};
 use tokenizers::{Tokenizer, TruncationParams};
 use tokio::{sync::Mutex, task::spawn_blocking};
@@ -65,14 +65,16 @@ impl Embedder {
             let encoding = model
                 .tokenizer
                 .encode(text, true)
-                .map_err(anyhow::Error::from_boxed)?;
+                .map_err(anyhow::Error::from_boxed)
+                .context("Tokenizer failed")?;
             std::iter::once(&encoding)
                 .chain(encoding.get_overflowing())
                 .take(limit)
-                .map(|part| model.encode(part))
+                .map(|part| model.encode(part).context("ONNX inference failed"))
                 .collect::<Result<Vec<_>>>()
         })
-        .await??;
+        .await
+        .context("Embedding task failed")??;
         tracing::trace!(
             lock_wait_us,
             inference_us = started.elapsed().as_micros() as u64,
@@ -101,6 +103,8 @@ impl Model {
 
         let (_, data) = outputs[0].try_extract_tensor::<f32>()?;
         // Granite 97M uses the first token (CLS).
-        Ok(data[..DIM].to_vec())
+        let vector = data.get(..DIM).context("Invalid embedding dimension")?;
+        anyhow::ensure!(vector.iter().all(|v| v.is_finite()), "Non-finite embedding");
+        Ok(vector.to_vec())
     }
 }

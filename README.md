@@ -33,7 +33,7 @@ Everyone starts opted out, including users from earlier versions. Each person co
 - `/revoke` stops new downloads for transcription, cancels pending work and prevents retries. Requests already sent cannot be recalled. Existing descriptions stay searchable. A former group member can still revoke privately.
 - The bot ignores consent commands forwarded from other users, sent anonymously or posted in other groups. It uses the sender of a media post, including the person forwarding it. Anonymous posts never go to Gemini.
 
-The payload-only `consents` collection uses the numeric Telegram user ID as point ID and stores `user_id` and `consent_given`. At startup the bot scrolls every page into a shared hash map. A grant takes effect after Qdrant confirms the upsert. If a revoke fails, the current process stops transcription for that user and asks them to retry. An unconfirmed change may be lost at restart. Run one bot instance. Changes made directly in Qdrant require a restart to refresh the cache.
+The payload-only `consents` collection uses the numeric Telegram user ID as point ID and stores `user_id`, `consent_given` and the optional last revocation time `revoked_at`. A later grant does not restart uploads for posts from a revoked grant. At startup the bot scrolls every page into a shared hash map. A grant takes effect after Qdrant confirms the upsert. If a revoke fails, the current process stops transcription for that user and asks them to retry. An unconfirmed change may be lost at restart. Run one bot instance. Changes made directly in Qdrant require a restart to refresh the cache.
 
 ## Production
 
@@ -78,7 +78,19 @@ Without consent, the worker indexes text, captions and available file names. It 
 
 Qdrant stores text, searchable usernames, generated descriptions, filenames, message links and identifiers. Keep access restricted. Members can invoke inline search in other chats and share links there. A link to a private supergroup still requires access to the original message. Moka caches up to 10,000 profiles with a 24-hour time to live. Authorization is checked separately for every nonempty query.
 
-The bounded queue holds metadata for eight pending jobs in memory. The worker logs failed writes and continues to the next job without retrying. Unfinished jobs can be lost when the process stops.
+Filenames remain in previews and BM25 keyword search. New semantic vectors come from captions, message text and the media description. A file with no usable content can have a payload without vectors.
+
+## Daily retry
+
+New writes include an indexed boolean `has_error` and a nullable string `error`. Failures in Telegram download, media preparation, transcription or embedding keep the available content and a diagnostic on the same point. To inspect failures, use this filter in Qdrant and add a `chat_id` condition if the collection contains multiple groups.
+
+```json
+{"must": [{"key": "has_error", "match": {"value": true}}]}
+```
+
+At 00:00 UTC the running bot scans flagged points in the configured group, one page at a time. It checks each point again before work. Retries of failed downloads and transcriptions require current consent and use the same Gemini retries as initial indexing. Local embedding retries reuse any valid description. Success resets `has_error` to `false` and `error` to `null`. Another failure replaces the diagnostic and leaves the point eligible for a later run. If the bot is offline at midnight, the next run is the following midnight. The worker uses the `Media: ` and `Embedding: ` prefixes to distinguish failures. It skips unrecognized failures without a saved description.
+
+Existing points without these fields still load. The bot cannot distinguish old failures from deliberately skipped uploads and does not backfill them. The live queue holds eight pending jobs in memory. A failed Qdrant write or a process exit before persistence can lose a job. Only persisted failures are available to the daily scan.
 
 ## Logging
 

@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Result, ensure};
+use chrono::{DateTime, Utc};
 use qdrant_client::{
     Payload, Qdrant,
     qdrant::{NamedVectors, PointStruct, ScrollPointsBuilder, UpdateStatus, UpsertPointsBuilder},
@@ -21,11 +22,15 @@ impl Consent {
     }
 }
 
-pub struct Permit(watch::Receiver<bool>);
+pub struct Permit(watch::Receiver<Consent>);
 
 impl Permit {
     pub fn valid(&self) -> bool {
         matches!(self.0.has_changed(), Ok(false))
+    }
+
+    pub fn covers(&self, posted_at: DateTime<Utc>) -> bool {
+        self.valid() && self.0.borrow().revoked_at.is_none_or(|t| posted_at > t)
     }
 
     pub async fn until_revoked<T>(&self, work: impl Future<Output = T>) -> Option<T> {
@@ -38,9 +43,10 @@ impl Permit {
     }
 }
 
+#[derive(Clone)]
 pub struct Consents {
     client: Qdrant,
-    users: Mutex<HashMap<u64, watch::Sender<bool>>>,
+    users: Arc<Mutex<HashMap<u64, watch::Sender<Consent>>>>,
 }
 
 impl Consents {
@@ -62,7 +68,7 @@ impl Consents {
                     point.id == Some(row.user_id.into()),
                     "Invalid consent point ID"
                 );
-                users.insert(row.user_id, watch::channel(row.consent_given).0);
+                users.insert(row.user_id, watch::channel(row).0);
             }
             offset = page.next_page_offset;
             if offset.is_none() {
@@ -72,7 +78,7 @@ impl Consents {
         tracing::info!(users = users.len(), "Loaded transcription consents");
         Ok(Self {
             client,
-            users: Mutex::new(users),
+            users: Arc::new(Mutex::new(users)),
         })
     }
 
@@ -83,23 +89,30 @@ impl Consents {
     pub async fn permit(&self, user_id: u64) -> Option<Permit> {
         let users = self.users.lock().await;
         let status = users.get(&user_id)?;
-        (*status.borrow()).then(|| Permit(status.subscribe()))
+        status
+            .borrow()
+            .consent_given
+            .then(|| Permit(status.subscribe()))
     }
 
     pub async fn set(&self, user_id: u64, consent_given: bool) -> Result<()> {
-        let point = Consent {
-            user_id,
-            consent_given,
-        }
-        .point()?;
         let mut users = self.users.lock().await;
-        let status = users
-            .entry(user_id)
-            .or_insert_with(|| watch::channel(false).0);
+        let status = users.entry(user_id).or_insert_with(|| {
+            watch::channel(Consent {
+                user_id,
+                consent_given: false,
+                revoked_at: None,
+            })
+            .0
+        });
+        let mut row = *status.borrow();
+        row.consent_given = consent_given;
         // Revoke locally before the write, but only grant after confirmation.
-        if !consent_given && *status.borrow() {
-            status.send_replace(false);
+        if !consent_given {
+            row.revoked_at = Some(Utc::now());
+            status.send_replace(row);
         }
+        let point = row.point()?;
         let response = self
             .client
             .upsert_points(UpsertPointsBuilder::new(CONSENTS, vec![point]).wait(true))
@@ -110,8 +123,8 @@ impl Consents {
                 .is_some_and(|r| r.status() == UpdateStatus::Completed),
             "Consent write was not confirmed"
         );
-        if consent_given && !*status.borrow() {
-            status.send_replace(true);
+        if consent_given && !status.borrow().consent_given {
+            status.send_replace(row);
         }
         Ok(())
     }

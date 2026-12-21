@@ -3,9 +3,10 @@ use qdrant_client::{
     Payload, Qdrant,
     qdrant::{
         Condition, CreateFieldIndexCollectionBuilder, DeletePointsBuilder, Direction, Distance,
-        FieldType, Filter, Fusion, MultiVectorComparator, MultiVectorConfigBuilder, NamedVectors,
-        OrderByBuilder, PayloadExcludeSelector, PointStruct, PointsIdsList, PrefetchQueryBuilder,
-        Query, QueryPointsBuilder, Range, TextIndexParamsBuilder, TextQueryBuilder, TokenizerType,
+        FieldType, Filter, Fusion, GetPointsBuilder, MultiVectorComparator,
+        MultiVectorConfigBuilder, NamedVectors, OrderByBuilder, PayloadExcludeSelector, PointId,
+        PointStruct, PointsIdsList, PrefetchQueryBuilder, Query, QueryPointsBuilder, Range,
+        ScrollPointsBuilder, TextIndexParamsBuilder, TextQueryBuilder, TokenizerType, UpdateMode,
         UpsertPointsBuilder, VectorParamsBuilder, VectorsConfigBuilder,
     },
 };
@@ -17,6 +18,13 @@ use crate::{models::message::Message, search::SearchQuery};
 fn point_id(chat_id: i64, message_id: i32) -> Uuid {
     let key = format!("telegram:{chat_id}:{message_id}");
     Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes())
+}
+
+fn failed_conditions(chat_id: i64) -> Vec<Condition> {
+    vec![
+        Condition::matches("chat_id", chat_id),
+        Condition::matches("has_error", true),
+    ]
 }
 
 #[derive(Clone)]
@@ -44,6 +52,7 @@ impl Messages {
             .payload_schema;
         for (field, kind) in [
             ("chat_id", FieldType::Integer),
+            ("has_error", FieldType::Bool),
             ("message_id", FieldType::Integer),
             ("username", FieldType::Keyword),
             ("content_type", FieldType::Keyword),
@@ -72,6 +81,7 @@ impl Messages {
         message: &Message,
         embeddings: Vec<Vec<f32>>,
         search_text: String,
+        retry: bool,
     ) -> Result<()> {
         let mut payload = Payload::try_from(serde_json::to_value(message)?)?;
         payload.insert("search_text", search_text);
@@ -81,10 +91,68 @@ impl Messages {
         }
         let id = point_id(message.chat_id, message.message_id);
         let point = PointStruct::new(id.to_string(), vectors, payload);
-        self.client
-            .upsert_points(UpsertPointsBuilder::new(MESSAGES, vec![point]).wait(true))
-            .await?;
+        let mut request = UpsertPointsBuilder::new(MESSAGES, vec![point]).wait(true);
+        if retry {
+            let mut conditions = failed_conditions(message.chat_id);
+            for (field, value) in [
+                ("file_id", message.file_id.clone()),
+                ("text", message.text.clone()),
+                (
+                    "updated_at",
+                    message
+                        .updated_at
+                        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)),
+                ),
+            ] {
+                conditions.push(match value {
+                    Some(v) => Condition::matches(field, v),
+                    None => Condition::is_empty(field),
+                });
+            }
+            request = request
+                .update_mode(UpdateMode::UpdateOnly)
+                .update_filter(Filter::must(conditions));
+        }
+        self.client.upsert_points(request).await?;
         Ok(())
+    }
+
+    pub async fn failed_ids(
+        &self,
+        chat_id: i64,
+        offset: Option<PointId>,
+    ) -> Result<(Vec<PointId>, Option<PointId>)> {
+        let mut request = ScrollPointsBuilder::new(MESSAGES)
+            .filter(Filter::must(failed_conditions(chat_id)))
+            .limit(PAGE as u32)
+            .with_payload(false)
+            .with_vectors(false);
+        if let Some(offset) = offset {
+            request = request.offset(offset);
+        }
+        let page = self.client.scroll(request).await?;
+        Ok((
+            page.result.into_iter().filter_map(|p| p.id).collect(),
+            page.next_page_offset,
+        ))
+    }
+
+    pub async fn failed_message(&self, chat_id: i64, id: PointId) -> Result<Option<Message>> {
+        let request = GetPointsBuilder::new(MESSAGES, vec![id])
+            .with_payload(true)
+            .with_vectors(false);
+        let Some(point) = self.client.get_points(request).await?.result.pop() else {
+            return Ok(None);
+        };
+        let message = Payload::from(point.payload).deserialize::<Message>()?;
+        if message.chat_id != chat_id || !message.has_error {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            point.id == Some(point_id(chat_id, message.message_id).to_string().into()),
+            "Mismatched failed message ID"
+        );
+        Ok(Some(message))
     }
 
     pub async fn remove(&self, chat_id: i64, message_id: i32) -> Result<()> {

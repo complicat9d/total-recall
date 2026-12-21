@@ -34,9 +34,12 @@ async fn main() -> anyhow::Result<()> {
     let (sender, receiver) = tokio::sync::mpsc::channel(8);
 
     let search = Search::new(messages.clone(), embedder.clone());
-    let state = BotState::new(config.tl.chat_id, sender, consents, search);
-    let worker = IndexWorker::new(receiver, messages, embedder, transcriber, bot.clone());
+    let state = BotState::new(config.tl.chat_id, sender, consents.clone(), search);
+    let worker = IndexWorker::new(messages, embedder, transcriber, bot.clone());
 
-    let (bot_result, ()) = tokio::join!(telegram::run(bot, state), worker.run());
+    let (bot_result, ()) = tokio::join!(
+        telegram::run(bot, state),
+        worker.run(receiver, config.tl.chat_id, consents)
+    );
     bot_result
 }

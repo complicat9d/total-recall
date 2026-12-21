@@ -1,3 +1,4 @@
+mod retry;
 mod worker;
 
 use crate::{models::message::Message, storage::Permit};

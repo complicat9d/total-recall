@@ -3,7 +3,9 @@ WORKDIR /app
 
 ARG BUILD_PROFILE=release
 ARG CARGO_BUILD_JOBS=2
-ENV CARGO_PROFILE_DEV_DEBUG=0
+ENV BUILD_PROFILE=${BUILD_PROFILE:-release} \
+    CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} \
+    CARGO_PROFILE_DEV_DEBUG=0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates cmake libssl-dev \
